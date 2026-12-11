@@ -45,6 +45,7 @@ export default function AssignmentStep({
   assignments,
   setAssignments,
   agendaDetection,
+  pipelineWarnings = [],
   agendaDetectionError,
   agendaDetectionStale = false,
   isDetectingAgenda = false,
@@ -592,6 +593,9 @@ export default function AssignmentStep({
   const uncertainSegmentCount =
     agendaDetection?.segments.filter((segment) => segment.uncertain).length ?? 0;
   const nextLabel = hasSummaries ? 'Zum Protokoll' : 'Zum Protokollentwurf';
+  const reviewWarnings = [...new Set(
+    [...pipelineWarnings, ...(agendaDetection?.warnings ?? [])].map(warning => warning.trim()).filter(Boolean)
+  )];
 
   const showPdfStatus = isExtractingPdf || pdfExtractionError || (pdfJob && !['completed', 'cancelled', 'superseded'].includes(pdfJob.state));
   const showAgendaStatus = isDetectingAgenda || agendaDetectionError || (agendaJob && !['completed', 'cancelled', 'superseded'].includes(agendaJob.state));
@@ -650,9 +654,16 @@ export default function AssignmentStep({
       )}
 
       {agendaDetectionStale && <p role="status" className="rounded border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900">Vorschläge sind veraltet oder ohne überprüfbaren Quellenstand. Übernahme gesperrt. Bisherige Unsicherheiten und Zeilenangaben beziehen sich auf den alten Stand.</p>}
-      {agendaDetection?.warnings?.map((warning) => (
-        <p key={warning} role="status" className="rounded border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900">{warning}</p>
-      ))}
+      {reviewWarnings.length > 0 && (
+        <details className="rounded-lg border border-amber-200 bg-amber-50 text-sm text-amber-950">
+          <summary className="cursor-pointer px-4 py-2.5 font-medium">
+            Prüfhinweise ({reviewWarnings.length})
+          </summary>
+          <ul className="mx-4 mb-3 list-disc space-y-1.5 border-t border-amber-200 pt-2 pl-5">
+            {reviewWarnings.map(warning => <li key={warning}>{warning}</li>)}
+          </ul>
+        </details>
+      )}
       {(hasTops || agendaDetection) && <a href="#agenda-review" className="inline-flex rounded px-2 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">
         TOP-Vorschläge prüfen{uncertainSegmentCount > 0 ? ` · ${uncertainSegmentCount} unsicher` : ''}
       </a>}

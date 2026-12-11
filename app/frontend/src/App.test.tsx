@@ -262,7 +262,7 @@ describe('App pipeline flow', () => {
     })));
   });
 
-  it('restores the saved mode and resets new sessions to Slow', async () => {
+  it('restores session settings without adopting them as new session defaults', async () => {
     const user = userEvent.setup();
     window.history.replaceState(null, '', '/sessions/session-1');
     vi.mocked(loadSession).mockResolvedValue(pipelineResult({ processing_mode: 'fast', enforce_top_order: true }).session);
@@ -278,6 +278,29 @@ describe('App pipeline flow', () => {
     expect(screen.getByRole('checkbox', { name: /Feste TOP-Reihenfolge erzwingen/ })).not.toBeChecked();
   });
 
+  it.each(['pdf', 'immediate', 'skip'])('remembers explicit processing settings for new sessions (%s)', async agenda => {
+    const user = userEvent.setup();
+    const view = render(<App />);
+    await user.click(screen.getByText('Verarbeitungseinstellungen'));
+    await user.click(screen.getByRole('switch', { name: 'Slow-Modus' }));
+    await user.click(screen.getByRole('checkbox', { name: /Feste TOP-Reihenfolge/ }));
+    await user.click(screen.getByRole('checkbox', { name: /Sprecher dauerhaft merken/ }));
+    await user.selectOptions(screen.getByLabelText('Tagesordnungserkennung'), agenda);
+    view.unmount();
+
+    window.history.replaceState(null, '', '/sessions/session-1');
+    vi.mocked(loadSession).mockResolvedValue(pipelineResult({
+      processing_mode: 'slow', enforce_top_order: false, skipped_assignment: false,
+    }).session);
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Transkript prüfen' });
+    await user.click(screen.getByRole('button', { name: 'Neue Sitzung' }));
+    await user.click(await screen.findByText('Verarbeitungseinstellungen'));
+    expect(screen.getByRole('switch', { name: 'Slow-Modus' })).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Feste TOP-Reihenfolge/ })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: /Sprecher dauerhaft merken/ })).toBeChecked();
+    expect(screen.getByLabelText('Tagesordnungserkennung')).toHaveValue(agenda);
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();

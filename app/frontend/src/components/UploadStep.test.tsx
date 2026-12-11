@@ -25,6 +25,7 @@ const defaultProps: UploadStepProps = {
   setSkipAgendaDetection: vi.fn(),
   autoDetectTopsFromPdf: true,
   setAutoDetectTopsFromPdf: vi.fn(),
+  onAgendaPreferenceChange: vi.fn(),
   exportMetadata: {
     committee: '',
     date: '2026-07-07',

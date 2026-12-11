@@ -7,6 +7,7 @@ import type { Dispatch, SetStateAction } from 'react';
 export type SummaryStyle = 'gemma4-lora' | 'gemma4-custom';
 
 export type ProcessingMode = 'fast' | 'slow';
+export type AgendaInputMode = 'pdf' | 'immediate' | 'skip';
 
 // API Types
 export interface TranscriptLine {
@@ -513,6 +514,7 @@ export interface UploadStepProps {
   setSkipAgendaDetection: (enabled: boolean) => void;
   autoDetectTopsFromPdf: boolean;
   setAutoDetectTopsFromPdf: (enabled: boolean) => void;
+  onAgendaPreferenceChange: (mode: AgendaInputMode) => void;
   exportMetadata: ExportMetadata;
   setExportMetadata: (metadata: ExportMetadata) => void;
 }
@@ -528,6 +530,7 @@ export interface ProcessingStepProps {
 }
 
 export interface AssignmentStepProps {
+  pipelineWarnings?: string[];
   agendaJob?: import('./api').ModelJob | null;
   pdfJob?: import('./api').ModelJob | null;
   isExtractingPdf?: boolean;

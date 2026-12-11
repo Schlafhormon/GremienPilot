@@ -305,6 +305,10 @@ describe('agenda proposals across real editor state transitions', () => {
       missing: /Unsicherheiten sind unbekannt/,
       warning: /Grenze bitte prüfen/,
     }[condition];
+    if (condition === 'warning') {
+      expect(screen.getByText(reviewHint)).not.toBeVisible();
+      await user.click(screen.getByText('Prüfhinweise (1)'));
+    }
     expect(screen.getByText(reviewHint)).toBeVisible();
     expect(screen.getByRole('button', { name: 'Zum Protokoll' })).toBeEnabled();
   });

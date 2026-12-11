@@ -466,9 +466,18 @@ describe('AssignmentStep', () => {
   });
 });
 
-it('shows an agenda fallback warning alongside reviewable segments', () => {
-  render(<AssignmentStep {...defaultProps} agendaDetection={{ ...defaultProps.agendaDetection!, warnings: ['TOP-Erkennung: timeout. Heuristische Ersatzverarbeitung verwendet.'] }} />);
-  expect(screen.getByRole('status')).toHaveTextContent('Heuristische Ersatzverarbeitung verwendet.');
+it('keeps processing and agenda warnings in one collapsed list without duplicates', async () => {
+  const warning = 'TOP-Erkennung: timeout. Heuristische Ersatzverarbeitung verwendet.';
+  renderAssignmentStep({
+    pipelineWarnings: [warning, 'Prüfung ausstehend'],
+    agendaDetection: { ...defaultProps.agendaDetection!, warnings: [warning, 'Zeilen 1–2 prüfen.'] },
+  });
+  const summary = screen.getByText('Prüfhinweise (3)');
+  expect(summary.closest('details')).not.toHaveAttribute('open');
+  expect(screen.getByText(warning)).not.toBeVisible();
+  await userEvent.click(summary);
+  expect(screen.getByText(warning)).toBeVisible();
+  expect(screen.getByText('Zeilen 1–2 prüfen.')).toBeVisible();
 });
 
 it('shows missing evidence even when no uncertain segments exist', () => {

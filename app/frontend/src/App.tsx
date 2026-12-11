@@ -2,6 +2,7 @@ import TopOrderOption from './components/TopOrderOption';
 import ProcessingModeSwitch from './components/ProcessingModeSwitch';
 import type { ProcessingMode } from './types';
 import { mergeSummarySession } from './summarySync';
+import { readProcessingPreferences, rememberProcessingPreferences } from './processingPreferences';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import Layout from "./components/Layout";
 import StepIndicator from "./components/StepIndicator";
@@ -302,8 +303,9 @@ export default function App() {
   );
 
   // Data state
-  const [enforceTopOrder, setEnforceTopOrder] = useState(false);
-  const [processingMode, setProcessingMode] = useState<ProcessingMode>('slow');
+  const [initialPreferences] = useState(readProcessingPreferences);
+  const [enforceTopOrder, setEnforceTopOrder] = useState(initialPreferences.enforceTopOrder);
+  const [processingMode, setProcessingMode] = useState<ProcessingMode>(initialPreferences.mode);
   const [audioFile, setAudioFile] = useState<File | null>(null);
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [pdfExtraction, setPdfExtraction] = useState<PdfAgendaExtractionResult | null>(null);
@@ -316,7 +318,7 @@ export default function App() {
   const [restoredPdfJob, setRestoredPdfJob] = useState<ModelJob | null>(null);
   const pdfAbortRef = useRef<AbortController | null>(null);
   const pdfRequestRef = useRef(0);
-  const [tops, setTops] = useState<string[]>(EMPTY_TOPS);
+  const [tops, setTops] = useState<string[]>(initialPreferences.agenda === 'skip' ? [] : EMPTY_TOPS);
   const [topIds, setTopIds] = useState<string[]>([]);
   const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
   const [assignments, setAssignments] = useState<(number | null)[]>([]);
@@ -350,8 +352,8 @@ export default function App() {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [speakerNames, setSpeakerNames] = useState<Record<string, string>>({});
   const [skippedAssignment, setSkippedAssignment] = useState(false);
-  const [skipAgendaDetection, setSkipAgendaDetection] = useState(false);
-  const [autoDetectTopsFromPdf, setAutoDetectTopsFromPdf] = useState(true);
+  const [skipAgendaDetection, setSkipAgendaDetection] = useState(initialPreferences.agenda === 'skip');
+  const [autoDetectTopsFromPdf, setAutoDetectTopsFromPdf] = useState(initialPreferences.agenda === 'pdf');
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionRevision, setSessionRevision] = useState<number | null>(null);
   const [pipelineId, setPipelineId] = useState<string | null>(null);
@@ -671,6 +673,7 @@ export default function App() {
   }, [applySession]);
 
   const resetSession = useCallback(() => {
+    const preferences = readProcessingPreferences();
     pipelineRequestRef.current += 1;
     pdfRequestRef.current += 1;
     pdfAbortRef.current?.abort();
@@ -703,9 +706,9 @@ export default function App() {
     setAudioFile(null);
     setPdfFile(null);
     setPdfExtraction(null);
-    setProcessingMode("slow");
-    setEnforceTopOrder(false);
-    setTops(EMPTY_TOPS);
+    setProcessingMode(preferences.mode);
+    setEnforceTopOrder(preferences.enforceTopOrder);
+    setTops(preferences.agenda === 'skip' ? [] : EMPTY_TOPS);
     setTopIds([]);
     setTranscript([]);
     setAssignments([]);
@@ -718,8 +721,8 @@ export default function App() {
     setAudioUrl(null);
     setSpeakerNames({});
     setSkippedAssignment(false);
-    setSkipAgendaDetection(false);
-    setAutoDetectTopsFromPdf(true);
+    setSkipAgendaDetection(preferences.agenda === 'skip');
+    setAutoDetectTopsFromPdf(preferences.agenda === 'pdf');
     setIsGeneratingSummary(false);
     setSummaryJob(null);
     setIsProcessing(false);
@@ -1266,12 +1269,19 @@ export default function App() {
   const handleProcessingModeChange = (mode: ProcessingMode) => {
     if (modeLocked) return;
     setProcessingMode(mode);
+    rememberProcessingPreferences({ mode });
     // An unreviewed PDF cannot supply the verified agenda for a new Slow run.
     if (mode === 'slow' && pdfExtraction?.processing_mode === 'fast' && !transcript.length) {
       if (JSON.stringify(tops) === JSON.stringify(pdfExtraction.tops)) setTops(EMPTY_TOPS);
       setPdfExtraction(null);
       setAutoDetectTopsFromPdf(true);
     }
+  };
+
+  const handleTopOrderChange = (checked: boolean) => {
+    if (modeLocked) return;
+    setEnforceTopOrder(checked);
+    rememberProcessingPreferences({ enforceTopOrder: checked });
   };
 
   // Handle step navigation
@@ -1628,7 +1638,6 @@ export default function App() {
 
   // Filter out empty TOPs for display
   const validTops = tops.filter((t) => t.trim() !== "");
-  const pipelineWarnings = pipelineJob?.warnings ?? [];
 
   return (
     <Layout
@@ -1647,7 +1656,7 @@ export default function App() {
         {(currentStep > 1 || isProcessing) && (
           <section aria-label="Verarbeitung dieser Sitzung" className="space-y-3">
             <ProcessingModeSwitch mode={processingMode} onChange={handleProcessingModeChange} disabled={modeLocked} existingResults />
-            <TopOrderOption checked={enforceTopOrder} onChange={setEnforceTopOrder} disabled={modeLocked} />
+            <TopOrderOption checked={enforceTopOrder} onChange={handleTopOrderChange} disabled={modeLocked} />
           </section>
         )}
       </LLMSettingsPanel>
@@ -1714,14 +1723,6 @@ export default function App() {
           </div>
         </div>
       )}
-      {!isProcessing && currentStep === 2 && pipelineWarnings.length > 0 && (
-        <details className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
-          <summary className="cursor-pointer">Hinweise zur Verarbeitung ({pipelineWarnings.length})</summary>
-          <ul className="mt-2 list-disc space-y-1 pl-5">
-            {pipelineWarnings.map((warning, index) => <li key={index}>{warning}</li>)}
-          </ul>
-        </details>
-      )}
 
       {isProcessing ? (
         <ProcessingStep
@@ -1736,7 +1737,7 @@ export default function App() {
       ) : currentStep === 1 ? (
         <UploadStep
           enforceTopOrder={enforceTopOrder}
-          setEnforceTopOrder={setEnforceTopOrder}
+          setEnforceTopOrder={handleTopOrderChange}
           processingMode={processingMode}
           setProcessingMode={handleProcessingModeChange}
           processingModeDisabled={modeLocked}
@@ -1756,6 +1757,7 @@ export default function App() {
           setSkipAgendaDetection={setSkipAgendaDetection}
           autoDetectTopsFromPdf={autoDetectTopsFromPdf}
           setAutoDetectTopsFromPdf={setAutoDetectTopsFromPdf}
+          onAgendaPreferenceChange={agenda => rememberProcessingPreferences({ agenda })}
           exportMetadata={exportMetadata}
           setExportMetadata={setExportMetadata}
         />
@@ -1771,6 +1773,7 @@ export default function App() {
           assignments={assignments}
           setAssignments={setAssignments}
           agendaDetection={agendaDetection}
+          pipelineWarnings={pipelineJob?.warnings}
           agendaDetectionError={agendaDetectionError}
           agendaDetectionStale={agendaDetectionStale}
           isDetectingAgenda={isDetectingAgenda}

@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, type DragEvent, type ChangeEvent } from 'react';
-import type { UploadStepProps, PdfAgendaExtractionResult } from '../types';
+import type { AgendaInputMode, UploadStepProps, PdfAgendaExtractionResult } from '../types';
 import { extractAgendaDataFromPDF, pdfResultUsable, pdfResultReviewable, pollModelJob, API_BASE, type ModelJob } from '../api';
 import ProcessingModeSwitch from './ProcessingModeSwitch';
 import PdfSources from './PdfSources';
@@ -27,6 +27,7 @@ export default function UploadStep({
   setSkipAgendaDetection,
   autoDetectTopsFromPdf,
   setAutoDetectTopsFromPdf,
+  onAgendaPreferenceChange,
   exportMetadata,
   setExportMetadata,
 }: UploadStepProps) {
@@ -187,7 +188,7 @@ export default function UploadStep({
   const addTop = () => {
     setTops([...tops, '']);
     setSkipAgendaDetection(false);
-    setAutoDetectTopsFromPdf(false);
+    if (skipAgendaDetection) setAutoDetectTopsFromPdf(true);
     setShowManualTops(true);
     setExtractedCount(null); // Clear success message when user modifies
   };
@@ -198,7 +199,7 @@ export default function UploadStep({
     setTops(newTops);
     if (value.trim()) {
       setSkipAgendaDetection(false);
-      setAutoDetectTopsFromPdf(false);
+      if (skipAgendaDetection) setAutoDetectTopsFromPdf(true);
       setShowManualTops(true);
     }
     setExtractedCount(null); // Clear success message when user modifies
@@ -299,7 +300,8 @@ export default function UploadStep({
     setRecovered(null);
   };
 
-  const selectAgendaMode = (mode: string) => {
+  const selectAgendaMode = (mode: AgendaInputMode) => {
+    onAgendaPreferenceChange(mode);
     setSkipAgendaDetection(mode === 'skip');
     setAutoDetectTopsFromPdf(mode === 'pdf');
     if (mode === 'skip') {
@@ -313,6 +315,7 @@ export default function UploadStep({
   };
 
   const validTopCount = tops.filter(top => top.trim()).length;
+  const agendaMode = skipAgendaDetection ? 'skip' : autoDetectTopsFromPdf ? 'pdf' : 'immediate';
   const canProceed = !!audioFile && !isExtractingTops;
   const pdfResult = recovered ?? pdfExtraction;
   const summaryClass = 'cursor-pointer rounded-lg px-4 py-3.5 text-sm font-semibold text-slate-900 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600';
@@ -551,16 +554,24 @@ export default function UploadStep({
             <label className="block max-w-sm space-y-1 text-sm font-medium text-slate-700">
               <span className="block">Tagesordnungserkennung</span>
               <select
-                value={skipAgendaDetection ? 'skip' : autoDetectTopsFromPdf ? 'pdf' : 'immediate'}
-                onChange={event => selectAgendaMode(event.target.value)}
+                value={agendaMode}
+                onChange={event => selectAgendaMode(event.target.value as AgendaInputMode)}
+                aria-describedby="agenda-mode-help"
                 disabled={isExtractingTops}
                 className={fieldClass}
               >
-                <option value="pdf">TOPs automatisch erkennen</option>
-                <option value="immediate">PDF vorab auswerten</option>
+                <option value="pdf">TOPs beim Sitzungsstart erkennen</option>
+                <option value="immediate">TOPs aus PDF vor dem Start prüfen</option>
                 <option value="skip">Ohne TOPs fortfahren</option>
               </select>
             </label>
+            <p id="agenda-mode-help" className="-mt-2 text-sm text-slate-600">
+              {agendaMode === 'pdf'
+                ? 'Beim Start werden eingetragene TOPs verwendet. Fehlen sie, wird die Tagesordnung aus der Einladung oder, ohne PDF, aus dem Transkript ermittelt.'
+                : agendaMode === 'immediate'
+                  ? 'Beim Auswählen der PDF werden TOPs und Sitzungsdaten sofort ausgelesen. Sie können beides prüfen und bearbeiten, bevor Sie die Aufnahme verarbeiten.'
+                  : 'Das gesamte Gespräch wird ohne Aufteilung nach Tagesordnungspunkten zusammengefasst.'}
+            </p>
             <ProcessingModeSwitch
               mode={processingMode}
               onChange={mode => { setRecovered(null); setProcessingMode?.(mode); }}
