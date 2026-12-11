@@ -9,9 +9,14 @@ Die Anwendung schreibt das Gespräch mit, hält die Wortbeiträge verschiedener 
 und fasst sie nach Tagesordnungspunkten zusammen. Liegt die Einladung als PDF vor, kann
 GremienPilot daraus die Tagesordnung übernehmen.
 
+Für die **Sprecherwiedererkennung** aktivieren Sie bei Bedarf **„Sprecher dauerhaft merken“**.
+Sie können dann Sprecherprofile speichern. Bei späteren Sitzungen schlägt GremienPilot
+passende Namen vor, die Sie bestätigen oder korrigieren können.
+
 Im Browser prüfen Sie, wer was gesagt hat, korrigieren den Entwurf und exportieren
-das Protokoll als Word-Datei (DOCX), PDF oder Textdatei. In der Standardinstallation
-verarbeitet GremienPilot die Sitzungsdaten auf Ihrem eigenen Rechner oder Server.
+das Protokoll als Word-Datei (DOCX), PDF oder Textdatei. GremienPilot verarbeitet
+und speichert Sitzungen standardmäßig auf Ihrem eigenen Rechner oder Server.
+Über **Verlauf** können Sie eine Sitzung später wieder öffnen und weiterbearbeiten.
 [Ablauf in Bildern ansehen](#einblicke-in-die-anwendung)
 
 ## Installation
