@@ -33,36 +33,43 @@ Protokollierungsassistenz. Die Weiterentwicklung wird durch die **Stadt Doberlug
 
 ## Einblicke in die Anwendung
 
-Vom Upload der Sitzungsunterlagen bis zum geprüften und exportierbaren
-Protokoll führt die Anwendung durch einen übersichtlichen, weitgehend
-automatisierten Ablauf.
+Die Screenshots zeigen den Ablauf anhand einer fiktiven Sitzung des
+Mobilitätsausschusses. Ein Klick auf ein Bild öffnet die Vollansicht.
 
 <table>
   <tr>
-    <td align="center" width="50%">
-      <a href="docs/screenshots/gremienpilot%20start.png">
-        <img src="docs/screenshots/gremienpilot%20start.png" alt="Start einer neuen Sitzung mit Audio- und PDF-Upload" width="100%">
-      </a>
-      <br>
+    <td valign="top" width="50%">
       <strong>1. Sitzung starten</strong><br>
-      Audio und optional eine Einladung hochladen, Automatisierung auswählen
-      und die Verarbeitung starten.
-    </td>
-    <td align="center" width="50%">
-      <a href="docs/screenshots/gremienpilot%20ende.png">
-        <img src="docs/screenshots/gremienpilot%20ende.png" alt="Geprüftes Protokoll mit Tagesordnung, Transkript und Exportoptionen" width="100%">
+      Audioaufnahme und optional die Einladung als PDF auswählen.<br>
+      <a href="docs/screenshots/gremienpilot%20start.png">
+        <img src="docs/screenshots/gremienpilot%20start.png" alt="Neue Sitzung mit ausgewählter Aufnahme und PDF-Einladung" width="100%">
       </a>
-      <br>
-      <strong>2. Ergebnis prüfen und exportieren</strong><br>
-      Erkannte TOPs, Sprecher und Zusammenfassungen kontrollieren und das
-      fertige Protokoll exportieren.
+    </td>
+    <td valign="top" width="50%">
+      <strong>2. Transkript prüfen</strong><br>
+      Sprechernamen prüfen und Wortbeiträge dem passenden TOP zuordnen.<br>
+      <a href="docs/screenshots/transkript-pruefen.png">
+        <img src="docs/screenshots/transkript-pruefen.png" alt="Tagesordnung neben farbig zugeordneten Transkriptzeilen und eingeklappten Prüfhinweisen" width="100%">
+      </a>
+    </td>
+  </tr>
+  <tr>
+    <td valign="top" width="50%">
+      <strong>3. Protokoll exportieren</strong><br>
+      Den Entwurf mit dem Originaltranskript abgleichen und als DOCX, PDF oder TXT exportieren.<br>
+      <a href="docs/screenshots/gremienpilot%20ende.png">
+        <img src="docs/screenshots/gremienpilot%20ende.png" alt="Protokollentwurf zum Schulweg neben den zugehörigen Wortbeiträgen, darunter die drei Exportformate" width="100%">
+      </a>
+    </td>
+    <td valign="top" width="50%">
+      <strong>Sitzungsverlauf</strong><br>
+      Gespeicherte Sitzungen suchen, nach Bearbeitungsstand filtern und erneut öffnen.<br>
+      <a href="docs/screenshots/sitzungsverlauf.png">
+        <img src="docs/screenshots/sitzungsverlauf.png" alt="Sitzungsverlauf mit Suchfeld, Statusfilter und drei Beispielsitzungen" width="100%">
+      </a>
     </td>
   </tr>
 </table>
-
-> Die Screenshots zeigen nur einen kleinen Ausschnitt der Möglichkeiten. Unter
-> anderem bietet die Anwendung weitere Funktionen zur Sprecherverwaltung,
-> Sitzungswiederherstellung, gezielten Nachbearbeitung und zum Export.
 
 ## Typischer Ablauf
 
@@ -84,8 +91,9 @@ fachliche Unsicherheiten und technische Ausfälle bleiben zur Prüfung sichtbar.
 
 ## Fast und Slow pro Sitzung
 
-Auf der Startseite wählt der Schalter **Fast / Slow** den Verarbeitungsmodus der
-Sitzung. **Slow** ist der Standard und behält die unabhängigen Modellprüfungen bei.
+Auf der Startseite lässt sich der Modus unter **Verarbeitungseinstellungen** wählen.
+Der Browser merkt sich die Auswahl für neue Sitzungen. **Slow** ist voreingestellt
+und behält die unabhängigen Modellprüfungen bei.
 Für Gemma-LoRA wird der unveränderte Protokollentwurf zweimal direkt gegen das
 Originaltranskript geprüft; Prüfhinweise stehen getrennt vom Text. **Fast** verarbeitet
 PDF, TOP-Zuordnung und Zusammenfassungen ohne zusätzliche inhaltliche Modellprüfung.
@@ -93,9 +101,11 @@ Die Ergebnisse entstehen mit weniger Modellaufrufen und können ungenauer sein.
 
 Die Auswahl wird mit der Sitzung gespeichert und gilt auch für spätere
 TOP-Neuzuordnungen und einzelne Neuzusammenfassungen. Während laufender Arbeiten
-ist der Schalter gesperrt. Ein Wechsel gilt für neue Berechnungen; vorhandene
-Ergebnisse behalten ihren Prüfstand. Erfolgreiche Fast-Läufe öffnen direkt das
-bearbeitbare Protokoll. Oberfläche und Export kennzeichnen die fehlende Inhaltsprüfung.
+ist der Schalter gesperrt. Ein Wechsel gilt für neue Berechnungen. Vorhandene
+Ergebnisse behalten ihren Prüfstand. Nach der Verarbeitung und beim erneuten
+Öffnen beginnt die Prüfung bei Transkript, Sprechernamen und TOP-Zuordnungen.
+Über **Zum Protokoll** geht es weiter zum Entwurf. Oberfläche und Export
+kennzeichnen bei Fast-Läufen die fehlende Inhaltsprüfung.
 
 Technische Format-, Quellen-ID- und Vollständigkeitskontrollen bleiben erhalten.
 Transkription, Modellwahl und die gemeinsame Jobwarteschlange verwenden weiterhin
