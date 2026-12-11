@@ -8,6 +8,7 @@ import {
   checkBackendHealth,
   extractAgendaDataFromPDF,
   getPipelineResult,
+  getUpdateStatus,
   openRetainedPipelineResult,
   getPipelineStatus,
   loadSession,
@@ -33,6 +34,10 @@ vi.mock('./api', async (importOriginal) => ({
   pollPipeline: vi.fn(),
   getPipelineStatus: vi.fn(),
   getPipelineResult: vi.fn(),
+  getUpdateStatus: vi.fn(async () => ({
+    enabled: false, auto_check: false, phase: 'idle', current: null, target: null,
+    message: '', transcription_active: false, operation_id: null,
+  })),
   openRetainedPipelineResult: vi.fn(),
   cancelPipeline: vi.fn(),
   startSummaryJob: vi.fn(),
@@ -140,6 +145,25 @@ async function uploadAndStart(user = userEvent.setup()) {
   await user.click(screen.getByRole('button', { name: /automatisch verarbeiten/i }));
   return { container };
 }
+
+it('shows update controls in settings and blocks the app when the server is already updating', async () => {
+  const user = userEvent.setup();
+  vi.mocked(checkBackendHealth).mockResolvedValueOnce(true);
+  vi.mocked(getUpdateStatus).mockResolvedValueOnce({
+    enabled: true, auto_check: false, phase: 'idle', current: 'v1', target: null,
+    message: '', transcription_active: false, operation_id: null,
+  }).mockResolvedValueOnce({
+    enabled: true, auto_check: false, phase: 'updating', current: 'v1', target: 'v2',
+    message: '', transcription_active: false, operation_id: 'started-by-another-client',
+  });
+  const view = render(<App />);
+  await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
+  expect(await screen.findByRole('button', { name: 'Nach Updates suchen' })).toBeVisible();
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  expect(await screen.findByRole('dialog', { name: 'Update wird installiert' })).toBeVisible();
+  view.unmount();
+  sessionStorage.clear();
+});
 
 describe('App pipeline flow', () => {
   it('only shows the queue once the backend has accepted the upload', async () => {

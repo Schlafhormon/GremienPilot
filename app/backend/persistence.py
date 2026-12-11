@@ -2038,7 +2038,7 @@ def delete_session(
         state_marks = ", ".join("?" * len(_ACTIVE_DURABLE_STATES))
         if durable_ids:
             if db.execute(
-                f"SELECT 1 FROM durable_jobs WHERE job_id IN ({id_marks}) AND state IN ({state_marks})",
+                f"SELECT 1 FROM durable_jobs WHERE job_id IN ({id_marks}) AND (state IN ({state_marks}) OR owner IS NOT NULL)",
                 (*durable_ids, *_ACTIVE_DURABLE_STATES),
             ).fetchone():
                 raise SessionBusyError(session_id)

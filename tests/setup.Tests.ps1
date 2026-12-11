@@ -37,6 +37,11 @@ $BACKEND_CPU_IMAGE = "test-backend:cpu"
 $FRONTEND_IMAGE = "test-frontend:local"
 $PROTOKOLL_PRECACHE_MODELS = "0"
 $PROTOKOLL_BUILD_NO_CACHE = "true"
+# Exercise revision labels on a clean checkout without depending on the caller's HEAD.
+function git {
+    if ($args[0] -eq 'rev-parse') { 'ab12345cdef678901234567890abcdef12345678' }
+    $global:LASTEXITCODE = 0
+}
 
 foreach ($gpu in @($false, $true)) {
     $script:USE_GPU = $gpu
@@ -51,6 +56,13 @@ foreach ($gpu in @($false, $true)) {
         $expectedCalls = if ($failure -eq 1) { 1 } else { 2 }
         if ($script:Calls.Count -ne $expectedCalls) { throw "Build continued after backend failure" }
         if ($script:Calls[0] -notcontains "--progress=plain") { throw "Missing full build diagnostics" }
+        if (Test-Path '.git' -PathType Container) {
+            foreach ($call in $script:Calls) {
+                if ($call -notcontains 'org.opencontainers.image.revision=ab12345cdef678901234567890abcdef12345678') {
+                    throw 'Missing checkout revision on application image'
+                }
+            }
+        }
         if ($script:Calls[0] -notcontains "--no-cache") { throw "No-cache option lost" }
         $expectedFile = if ($gpu) { ".\app\backend\Dockerfile.gpu" } else { ".\app\backend\Dockerfile" }
         if ($script:Calls[0] -notcontains $expectedFile) { throw "Wrong backend Dockerfile" }
@@ -69,7 +81,8 @@ $script:Calls = @()
 $script:FailAt = 0
 $script:HostOutput = @()
 function Out-Host { process { $script:HostOutput += [string]$_ } }
-$captured = @(Wait-ForServices -MaxWaitSeconds 0 6>&1)
+function Invoke-WebRequest { [pscustomobject]@{ StatusCode = 503 } }
+$captured = @(Wait-ForServices -MaxWaitSeconds 1 6>&1)
 $values = @($captured | Where-Object { $_ -is [bool] })
 $messages = ($captured | Out-String)
 if ($values.Count -ne 1 -or $values[0]) { throw "Incorrect timeout result" }

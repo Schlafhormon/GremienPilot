@@ -123,6 +123,7 @@ logger = logging.getLogger(__name__)
 
 
 import durable_jobs as durable
+import updates
 from llm_transport import request_control, work_slot, LLMCancelledError
 
 
@@ -173,6 +174,7 @@ CORS_ORIGINS = os.environ.get(
     "http://localhost:5173,http://localhost:5174,http://localhost:5175,http://localhost:3000",
 ).split(",")
 
+updates.install(app, CORS_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,

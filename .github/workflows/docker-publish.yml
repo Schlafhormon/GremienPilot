@@ -72,6 +72,9 @@ jobs:
         working-directory: app/backend
         run: python -m pytest
 
+      - name: Test update executor
+        run: python -m unittest discover -s scripts/updater -v
+
   dependency-security:
     runs-on: ubuntu-latest
     permissions:

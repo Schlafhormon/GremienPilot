@@ -12,6 +12,8 @@ import ProcessingStep from "./components/ProcessingStep";
 import AssignmentStep from "./components/AssignmentStep";
 import SummaryStep from "./components/SummaryStep";
 import SessionHistory from "./components/SessionHistory";
+import { UpdateOverlay, UpdateSettings } from "./components/UpdateControls";
+import useAppUpdates from "./hooks/useAppUpdates";
 import LLMSettingsPanel, {
   DEFAULT_LLM_SETTINGS,
   type LLMSettings,
@@ -358,6 +360,9 @@ export default function App() {
   const [sessionRevision, setSessionRevision] = useState<number | null>(null);
   const [pipelineId, setPipelineId] = useState<string | null>(null);
   const [pipelineJob, setPipelineJob] = useState<PipelineJob | null>(null);
+  const updates = useAppUpdates(isProcessing && (
+    !pipelineJob || pipelineJob.stage === 'upload' || pipelineJob.stage === 'transcribe'
+  ));
   const [pipelineNotice, setPipelineNotice] = useState<string | null>(null);
   const [openingRetainedResult, setOpeningRetainedResult] = useState(false);
   const [restoreCandidate, setRestoreCandidate] = useState<{
@@ -1602,9 +1607,12 @@ export default function App() {
     localStorage.removeItem(ACTIVE_PIPELINE_KEY);
   };
 
+  const updateOverlay = <UpdateOverlay updates={updates} />;
+
   if (route.view === "history") {
     return (
       <Layout
+        updateOverlay={updateOverlay}
         onSettingsClick={() => setIsSettingsOpen(true)}
         onHistoryClick={handleShowHistory}
         onNewSessionClick={handleStartNewSession}
@@ -1614,7 +1622,9 @@ export default function App() {
           onClose={() => setIsSettingsOpen(false)}
           settings={llmSettings}
           onSettingsChange={setLlmSettings}
-        />
+        >
+          <UpdateSettings updates={updates} />
+        </LLMSettingsPanel>
         <SessionHistory
           onOpen={handleOpenSession}
           onNewSession={handleStartNewSession}
@@ -1626,6 +1636,7 @@ export default function App() {
   if (isLoadingRouteSession) {
     return (
       <Layout
+        updateOverlay={updateOverlay}
         onHistoryClick={handleShowHistory}
         onNewSessionClick={handleStartNewSession}
       >
@@ -1641,6 +1652,7 @@ export default function App() {
 
   return (
     <Layout
+      updateOverlay={updateOverlay}
       wide={!isProcessing && currentStep > 1}
       onSettingsClick={() => setIsSettingsOpen(true)}
       onHistoryClick={handleShowHistory}
@@ -1653,6 +1665,7 @@ export default function App() {
         settings={llmSettings}
         onSettingsChange={setLlmSettings}
       >
+        <UpdateSettings updates={updates} />
         {(currentStep > 1 || isProcessing) && (
           <section aria-label="Verarbeitung dieser Sitzung" className="space-y-3">
             <ProcessingModeSwitch mode={processingMode} onChange={handleProcessingModeChange} disabled={modeLocked} existingResults />

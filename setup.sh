@@ -76,6 +76,9 @@ error() { echo -e "${RED}[FEHLER]${NC} $1"; }
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 cd "$SCRIPT_DIR"
 
+# ZIP installations and linked worktrees lack a standalone Git directory in the mount.
+if [ ! -d .git ]; then export UPDATES_ENABLED=false; fi
+
 configured_port() {
     local name="$1" fallback="$2" value="${!1}" line
     if [ -z "$value" ] && [ -f "$SCRIPT_DIR/.env" ]; then
@@ -293,6 +296,10 @@ build_local_images() {
     info "Baue lokale Docker-Images aus dem geklonten Repository..."
 
     local build_args=()
+    local revision
+    if [ -d .git ] && revision=$(git rev-parse --verify HEAD 2>/dev/null) && [ -z "$(git status --porcelain)" ]; then
+        build_args+=(--label "org.opencontainers.image.revision=$revision")
+    fi
     if truthy "$PROTOKOLL_BUILD_NO_CACHE"; then
         build_args+=(--no-cache)
     fi

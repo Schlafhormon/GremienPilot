@@ -26,6 +26,7 @@ import type {
   StructuredSummary,
   TranscriptLine,
   TranscriptionJob,
+  UpdateStatus,
 } from "./types";
 
 export class SessionConflictError extends Error {
@@ -71,6 +72,38 @@ async function readApiError(response: Response, fallback: string): Promise<Error
   } catch {
     return new Error(fallback);
   }
+}
+
+export class UpdateRequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "UpdateRequestError";
+  }
+}
+
+async function requestUpdate(path: string, signal: AbortSignal, mutate = false): Promise<UpdateStatus> {
+  const response = await fetch(`${API_BASE}/api/updates/${path}`, {
+    cache: 'no-store',
+    signal,
+    ...(mutate && { method: 'POST', headers: { 'X-GremienPilot-Update': '1' } }),
+  });
+  if (!response.ok) {
+    const error = await readApiError(response, 'Der Update-Dienst ist derzeit nicht erreichbar.');
+    throw new UpdateRequestError(error.message, response.status);
+  }
+  return response.json();
+}
+
+export function getUpdateStatus(signal: AbortSignal): Promise<UpdateStatus> {
+  return requestUpdate('status', signal);
+}
+
+export function checkForUpdate(automatic = false): Promise<UpdateStatus> {
+  return requestUpdate(automatic ? 'check?automatic=true' : 'check', AbortSignal.timeout(45_000), true);
+}
+
+export function applyUpdate(): Promise<UpdateStatus> {
+  return requestUpdate('apply', AbortSignal.timeout(10_000), true);
 }
 
 function normalizePipelineJob(data: PipelineJob): PipelineJob {

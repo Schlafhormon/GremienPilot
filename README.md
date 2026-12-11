@@ -41,6 +41,12 @@ Beim ersten Start lädt das Setup die Modelle herunter. Sobald es den erfolgreic
 Start meldet, öffnen Sie GremienPilot im Browser. Für spätere Starts genügt derselbe Befehl.
 [GremienPilot auf diesem Rechner öffnen](http://localhost:3000)
 
+Wer Updates direkt im Browser installieren möchte, lädt das Projekt mit
+`git clone https://github.com/Schlafhormon/GremienPilot.git` herunter. Bei einer
+Compose-Installation aus diesem Klon meldet GremienPilot neue Versionen beim
+Öffnen. In den Einstellungen können Sie die Suche auch selbst starten.
+[Updates einrichten und ausführen](docs/installation.md#updates-im-browser)
+
 ## Einblicke in die Anwendung
 
 Die Screenshots zeigen den Ablauf anhand einer fiktiven Sitzung des

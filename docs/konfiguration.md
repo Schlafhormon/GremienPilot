@@ -25,6 +25,16 @@ PDF und TOP-Zuordnung verwenden weiterhin das Basismodell ohne Adapter.
 Auf 8-GB-GPUs arbeitet die CPU mit: 32 GB RAM sind vorgesehen,
 die Verarbeitung kann deutlich länger dauern. [Konfiguration](llm-configuration.md).
 
+## Updates
+
+| Variable in `.env` | Standard im Git-Klon mit Compose | Wirkung |
+| --- | --- | --- |
+| `UPDATES_ENABLED` | `true` | Mit `false` sind die Suche und die Installation über den GremienPiloten gesperrt. |
+| `UPDATE_AUTO_CHECK` | `true` | Mit `false` startet die Suche ausschließlich per Klick in den Einstellungen. |
+
+Nach Änderungen an diesen Werten die Container mit derselben Compose-Konfiguration
+neu erstellen. Die Installation einer gefundenen Version wird immer per Klick ausgelöst.
+
 ## Laufzeitparameter
 
 Modelljobs benötigen persistente SQLite- und Upload-Verzeichnisse auf einem lokalen Dateisystem sowie **einen Backend-Prozess / eine Replik** (`workers=1`); eine exklusive Sperre erzwingt dies. Die gemeinsame Jobwarteschlange arbeitet seriell, unabhängig von älteren Parallelitätseinstellungen. Es gibt kein Gesamtlaufzeitlimit für Jobs. PDF-/TOP-Starts unter `/api/extract-tops/jobs` und `/api/agenda-detection/jobs` liefern Job-IDs; bisherige Endpunkte behalten ihre wartenden Antwortformate. Details zu Wiederaufnahme, Status und expliziter PDF-Bereinigung: [Dauerhafte Jobs](durable-jobs.md).

@@ -1,0 +1,7 @@
+**
+!.certs/
+!.certs/.gitkeep
+!.certs/custom-ca.crt
+!scripts/
+!scripts/updater/
+!scripts/updater/supervisor.py

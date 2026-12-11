@@ -10,6 +10,10 @@ vi.mock('./api', async (importOriginal) => ({
   ...await importOriginal<typeof import('./api')>(),
   checkBackendHealth: vi.fn(), loadSession: vi.fn(), saveSession: vi.fn(),
   detectAgenda: vi.fn(), reextractSessionPDF: vi.fn(), pollModelJob: vi.fn(), listSpeakerProfiles: vi.fn(async () => []),
+  getUpdateStatus: vi.fn(async () => ({
+    enabled: false, auto_check: false, phase: 'idle', current: null, target: null,
+    message: '', transcription_active: false, operation_id: null,
+  })),
 }));
 
 function detection(input: AgendaDetectionRequest): AgendaDetectionResponse {

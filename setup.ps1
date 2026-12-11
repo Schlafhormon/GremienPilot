@@ -75,6 +75,9 @@ function Write-Err { Write-Host "[FEHLER] " -ForegroundColor Red -NoNewline; Wri
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ScriptDir
 
+# ZIP installations and linked worktrees lack a standalone Git directory in the mount.
+if (-not (Test-Path -LiteralPath '.git' -PathType Container)) { $env:UPDATES_ENABLED = 'false' }
+
 function Get-ConfiguredPort {
     param([string]$Name, [int]$Default)
     $value = [Environment]::GetEnvironmentVariable($Name)
@@ -295,6 +298,12 @@ function Invoke-BuildLocalImages {
     Write-Info "Baue lokale Docker-Images aus dem geklonten Repository..."
 
     $buildArgs = @("--progress=plain")
+    if ((Test-Path '.git' -PathType Container) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+        $revision = git rev-parse --verify HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and -not (git status --porcelain)) {
+            $buildArgs += @("--label", "org.opencontainers.image.revision=$revision")
+        }
+    }
     $caCert = Join-Path $ScriptDir ".certs\custom-ca.crt"
     if (Test-Path -LiteralPath $caCert -PathType Leaf) {
         Write-Info "Verwende lokales CA-Zertifikat: $caCert"

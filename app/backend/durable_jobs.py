@@ -384,6 +384,7 @@ class Manager:
         # Exclusive process lock proves no old worker still runs; don't wait a full lease after a crash.
         with persistence.connect() as db:
             db.execute("UPDATE durable_jobs SET lease_until=0 WHERE state='running'")
+            db.execute("UPDATE durable_jobs SET owner=NULL, lease_until=NULL WHERE state='cancelled' AND owner IS NOT NULL")
         with persistence.connect() as db:
             terminal = [_decode(row) for row in db.execute(
                 "SELECT * FROM durable_jobs WHERE state NOT IN ('queued','running','retry_wait')").fetchall()]

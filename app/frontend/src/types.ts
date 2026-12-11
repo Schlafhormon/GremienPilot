@@ -477,10 +477,22 @@ export type ExportFormat = 'txt' | 'docx' | 'pdf';
 // Component Props Types
 export interface LayoutProps {
   children: React.ReactNode;
+  updateOverlay?: React.ReactNode;
   wide?: boolean;
   onSettingsClick?: () => void;
   onHistoryClick?: () => void;
   onNewSessionClick?: () => void;
+}
+
+export interface UpdateStatus {
+  enabled: boolean;
+  auto_check: boolean;
+  phase: 'idle' | 'checking' | 'available' | 'current' | 'updating' | 'succeeded' | 'failed';
+  current: string | null;
+  target: string | null;
+  message: string;
+  transcription_active: boolean;
+  operation_id: string | null;
 }
 
 export interface StepIndicatorProps {

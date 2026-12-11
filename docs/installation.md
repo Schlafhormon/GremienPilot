@@ -111,6 +111,45 @@ oder unter macOS/Linux:
 ./setup.sh start
 ```
 
+## Updates im Browser
+
+Für Updates im Browser braucht die Compose-Installation einen regulären Git-Klon.
+Der lokale Branch muss einem Branch von `origin` auf GitHub folgen. Wer dieses
+Feature in eine bestehende Installation übernimmt, startet nach dem ersten
+manuellen Pull einmal `.\setup.ps1 build` oder `./setup.sh build`, damit auch
+der neue Update-Dienst und der öffentliche Webserver laufen.
+
+Beim Öffnen prüft GremienPilot den Branch. Mehrere Besuche innerhalb einer
+Stunde verwenden das vorhandene Suchergebnis. Ist eine neue Version verfügbar,
+können Sie das Update im Hinweisfenster starten oder später in den
+**Einstellungen** erneut suchen und installieren. Die Installation wartet auf
+Ihren Klick. Laufende Uploads, Transkriptionen und weitere Verarbeitungsaufträge
+müssen vorher abgeschlossen sein.
+
+Der Dienst aktualisiert den Branch per Fast-Forward und sucht in der GitHub
+Container Registry des Repositorys nach Images für genau diesen Commit. Fehlende
+Images baut er lokal. Anschließend erstellt er die Anwendungscontainer neu
+und prüft ihre Bereitschaft. Währenddessen zeigt die Seite den Wartungsdialog,
+auch wenn Sie den Browser neu öffnen. Sitzungsdaten und Modell-Volumes bleiben
+eingebunden. Lokale Änderungen oder abweichende Commits meldet der Dienst in
+den Einstellungen.
+
+Schlägt der Start der neuen Container fehl, versucht der Dienst die zuvor
+laufenden Images wiederherzustellen. Die Arbeitskopie bleibt auf dem geholten
+Commit. Nach Behebung der Ursache können Sie in den Einstellungen erneut suchen
+und die Installation wiederholen.
+
+Die Schalter `UPDATES_ENABLED` und `UPDATE_AUTO_CHECK` stehen in der
+[`.env`-Konfiguration](konfiguration.md#updates). Eine ZIP-Installation
+aktualisieren Sie weiterhin über das Setup. Bei Kubernetes werden neue Versionen
+über das Deployment ausgerollt.
+
+Der Dienst `updater` hat Schreibzugriff auf den Projektordner und Zugriff auf
+den Docker-Socket. Wer die Anwendung bedienen kann, kann bei aktivierter
+Funktion die Installation des konfigurierten GitHub-Stands auslösen. Bei einem
+Fehler zeigt die Oberfläche die Ursache an. Die Logs des Diensts erhalten Sie
+mit `docker compose logs updater`.
+
 ## Setup-Befehle
 
 | Befehl | Windows | macOS/Linux |

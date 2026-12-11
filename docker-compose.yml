@@ -7,15 +7,46 @@
 
 services:
   frontend:
-    image: ${FRONTEND_IMAGE:-ghcr.io/aihpi/pilotproject-protokollierungsassistenz/frontend:latest}
+    # Keep the public port and maintenance page available while web is replaced.
+    image: nginx:1.31.9-alpine@sha256:90b6bd2aec278b16b98221d64deb1d6d35d164567f507ab0716e6053878315aa
     ports:
       - "${FRONTEND_PORT:-3000}:80"
+    volumes:
+      - ./scripts/gateway:/etc/nginx/gremienpilot:ro
+      - update_state:/updates:ro
+    command: ["nginx", "-c", "/etc/nginx/gremienpilot/nginx.conf", "-g", "daemon off;"]
+    depends_on:
+      - web
+    restart: unless-stopped
+
+  web:
+    image: ${FRONTEND_IMAGE:-gremienpilot-frontend:gemma4-lora}
+    build: ./app/frontend
     depends_on:
       - backend
     restart: unless-stopped
 
+  updater:
+    build:
+      context: .
+      dockerfile: scripts/updater/Dockerfile
+    environment:
+      - UPDATES_ENABLED=${UPDATES_ENABLED:-true}
+      - UPDATE_AUTO_CHECK=${UPDATE_AUTO_CHECK:-true}
+      - PROTOKOLL_PRECACHE_MODELS=${PROTOKOLL_PRECACHE_MODELS:-0}
+    volumes:
+      - .:/repo
+      - /var/run/docker.sock:/var/run/docker.sock
+      - update_state:/updates
+      - updater_private:/var/lib/gremienpilot-updater
+    restart: unless-stopped
+
   backend:
-    image: ${BACKEND_IMAGE:-ghcr.io/aihpi/pilotproject-protokollierungsassistenz/backend:cpu-latest}
+    image: ${BACKEND_IMAGE:-gremienpilot-backend:gemma4-lora}
+    build:
+      context: ./app/backend
+      args:
+        PRECACHE_MODELS: ${PROTOKOLL_PRECACHE_MODELS:-0}
     ports:
       - "${BACKEND_PORT:-8010}:8010"
     environment:
@@ -45,6 +76,9 @@ services:
       - SPEAKER_EMBEDDING_MAX_SEGMENTS=${SPEAKER_EMBEDDING_MAX_SEGMENTS:-8}
       - SPEAKER_PROFILE_MAX_EMBEDDINGS_PER_MODEL=${SPEAKER_PROFILE_MAX_EMBEDDINGS_PER_MODEL:-16}
       - APP_RUNTIME=docker
+      - UPDATE_STATE_DIR=/updates
+      - UPDATES_ENABLED=${UPDATES_ENABLED:-true}
+      - UPDATE_AUTO_CHECK=${UPDATE_AUTO_CHECK:-true}
       - LLM_BASE_URL=${LLM_BASE_URL:-http://llama:8080/v1}
       - LLM_MODEL=${LLM_MODEL:-gemma-4-31b}
       - LLM_API_KEY=${LLM_API_KEY:-ollama}
@@ -118,6 +152,7 @@ services:
       - PDF_REVIEW_ROUNDS=${PDF_REVIEW_ROUNDS:-3}
       - LLM_LOAD_TIMEOUT_SECONDS=${LLM_LOAD_TIMEOUT_SECONDS:-14400}
     volumes:
+      - update_state:/updates
       - ./uploads:/app/uploads
       - ./data:/app/data
       # SQLite locking must stay inside Linux. Never open the live database from
@@ -157,6 +192,8 @@ services:
     restart: unless-stopped
 
 volumes:
+  update_state:
+  updater_private:
   backend_state:
   backend_hf_cache:
   backend_torch_cache:

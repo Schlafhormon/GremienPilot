@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Update läuft · GremienPilot</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 1.5rem;
+         background: #e8edf3; color: #172234; font: 1rem/1.55 system-ui, sans-serif }
+  main { max-width: 29rem; padding: 2rem; background: white; border-radius: 1rem;
+         box-shadow: 0 1rem 3rem #14273e1a }
+  h1 { font-size: 1.35rem; margin: 1rem 0 .4rem }
+  p { margin: 0 }
+  .spinner { display: block; width: 2rem; height: 2rem; border: .22rem solid #dbe5ef;
+             border-top-color: #2563eb; border-radius: 50%; animation: spin 1s linear infinite }
+  @keyframes spin { to { transform: rotate(360deg) } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none } }
+</style>
+<main role="dialog" aria-modal="true" aria-labelledby="title" aria-describedby="hint">
+  <span class="spinner" aria-hidden="true"></span>
+  <h1 id="title">GremienPilot wird aktualisiert</h1>
+  <p id="hint">Sobald das Update abgeschlossen ist, öffnet sich die Anwendung wieder.</p>
+</main>
+<script>
+  async function checkAvailability() {
+    try {
+      if ((await fetch(location.href, { method: 'HEAD', cache: 'no-store' })).ok) {
+        location.reload();
+        return;
+      }
+    } catch { /* The containers may still be starting. */ }
+    setTimeout(checkAvailability, 3000);
+  }
+  setTimeout(checkAvailability, 3000);
+</script>
+</html>

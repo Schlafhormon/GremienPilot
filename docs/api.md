@@ -7,6 +7,9 @@ Bei laufender Standardinstallation finden Sie alle Endpunkte und Datenformate in
 | Endpoint | Methode | Zweck |
 | --- | --- | --- |
 | `/health` | GET | Healthcheck |
+| `/api/updates/status` | GET | Konfiguration, laufenden Vorgang, Git-Stand und Transkriptionsstatus lesen |
+| `/api/updates/check` | POST | Branch prüfen, optional `?automatic=true` für die zeitlich begrenzte automatische Suche |
+| `/api/updates/apply` | POST | Zuletzt gefundenen Commit installieren |
 | `/api/pipeline/start` | POST | End-to-End-Verarbeitung starten |
 | `/api/pipeline/{pipeline_id}` | GET | Pipeline-Status abrufen |
 | `/api/pipeline/{pipeline_id}/cancel` | POST | Pipeline abbrechen |
@@ -28,6 +31,12 @@ Bei laufender Standardinstallation finden Sie alle Endpunkte und Datenformate in
 | `/api/speaker-profiles/{profile_id}` | PUT/DELETE | Profil ändern oder archivieren |
 | `/api/speaker-profiles/{profile_id}/embeddings` | DELETE | gespeicherte Embeddings löschen |
 | `/api/sessions/{session_id}/speaker-observations` | GET | Sprecherprofil-Vorschläge abrufen |
+
+Die Update-POSTs benötigen den Header `X-GremienPilot-Update: 1`. Der zurückgegebene
+Status enthält `operation_id` und `phase`. Clients können den Vorgang über
+`GET /api/updates/status` weiterverfolgen. Ein blockierter Start liefert HTTP 409,
+deaktivierte Updates liefern HTTP 403. Während der Installation antworten die
+regulären Anwendungsendpunkte mit HTTP 503.
 
 Der Pipeline-Start trennt `summary_system_prompt`, `agenda_system_prompt` und
 `pdf_system_prompt` (Formularfelder oder JSON-Feld `options`). Das bisherige

@@ -2,6 +2,7 @@ import type { LayoutProps } from '../types';
 
 export default function Layout({
   children,
+  updateOverlay,
   wide = false,
   onSettingsClick,
   onHistoryClick,
@@ -102,6 +103,7 @@ export default function Layout({
           </div>
         </div>
       </footer>
+      {updateOverlay}
     </div>
   );
 }
