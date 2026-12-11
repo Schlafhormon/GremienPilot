@@ -84,8 +84,12 @@ export default function LLMSettingsPanel({
   useEffect(() => {
     const panel = panelRef.current;
     if (!isOpen || !panel) return;
+    const opener = document.activeElement;
     panel.showModal();
-    return () => panel.close();
+    return () => {
+      panel.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
   }, [isOpen]);
 
   const handlePromptChange = (systemPrompt: string) => {

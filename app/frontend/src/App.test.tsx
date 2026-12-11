@@ -23,7 +23,8 @@ import {
 import type { PipelineJob, PipelineResultResponse, SessionResponse, SummaryJob } from './types';
 import { agendaSource } from './agendaProposals';
 
-vi.mock('./api', () => ({
+vi.mock('./api', async (importOriginal) => ({
+  SessionConflictError: (await importOriginal<typeof import('./api')>()).SessionConflictError,
   checkBackendHealth: vi.fn(),
   loadSession: vi.fn(),
   listSessions: vi.fn(),
@@ -942,6 +943,26 @@ describe('App pipeline flow', () => {
     expect(saveSession).toHaveBeenLastCalledWith(expect.objectContaining({
       tops: ['Haushaltsplan'], assignments: [0], transcript: pipelineResult().session.transcript,
     }));
+  });
+
+  it('keeps unsaved changes in the editor after a failed save on navigation', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/sessions/session-1');
+    vi.mocked(saveSession).mockRejectedValueOnce(new Error('Speichern fehlgeschlagen'));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      render(<App />);
+      await screen.findByRole('heading', { name: 'Transkript prüfen' });
+      await user.click(screen.getByText('TOPs bearbeiten'));
+      fireEvent.change(screen.getByLabelText('Ausgewählter TOP'), { target: { value: 'Geänderter Haushalt' } });
+      await user.click(screen.getByRole('button', { name: 'TOP umbenennen' }));
+      await user.click(screen.getByRole('button', { name: 'Verlauf' }));
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(screen.getByLabelText('Ausgewählter TOP')).toHaveValue('Geänderter Haushalt');
+      expect(screen.getByRole('alert')).toHaveTextContent('Speichern fehlgeschlagen');
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   it('labels a completed pipeline with LLM failure as technically incomplete', async () => {

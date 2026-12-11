@@ -375,7 +375,7 @@ export default function App() {
   const saveTimerRef = useRef<number | null>(null);
   const sessionRevisionRef = useRef<number | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
-  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const saveChainRef = useRef(Promise.resolve(true));
   const saveConflictRef = useRef(false);
 
   const effectiveSummaryStates = useMemo(() => {
@@ -613,6 +613,7 @@ export default function App() {
   }, []);
 
   const openSavedSession = useCallback((session: SessionResponse) => {
+    saveChainRef.current = saveChainRef.current.then(() => true);
     loadedSessionBaselineRef.current = session.session_id;
     applySession(session);
   }, [applySession]);
@@ -727,6 +728,7 @@ export default function App() {
     setSessionMessage(null);
     setRestoreCandidate(null);
     lastSavedPayloadRef.current = null;
+    saveChainRef.current = saveChainRef.current.then(() => true);
     try {
       localStorage.removeItem(ACTIVE_SESSION_KEY);
       localStorage.removeItem(ACTIVE_PIPELINE_KEY);
@@ -840,13 +842,13 @@ export default function App() {
       const targetSessionId = sessionId;
       saveChainRef.current = saveChainRef.current
         .then(async () => {
-          if (saveConflictRef.current) return;
+          if (saveConflictRef.current) return false;
           const savedSession = await saveSession({
             ...payload,
             session_id: targetSessionId,
             revision: sessionRevisionRef.current,
           });
-          if (activeSessionIdRef.current !== targetSessionId) return;
+          if (activeSessionIdRef.current !== targetSessionId) return true;
           summaryBaselineRef.current = savedSession;
           const nextRevision = savedSession.revision ?? sessionRevisionRef.current;
           sessionRevisionRef.current = nextRevision;
@@ -864,9 +866,10 @@ export default function App() {
           setSessionId(savedSession.session_id);
           activeSessionIdRef.current = savedSession.session_id;
           setSessionMessage(null);
+          return true;
         })
         .catch((error) => {
-          if (activeSessionIdRef.current !== targetSessionId) return;
+          if (activeSessionIdRef.current !== targetSessionId) return true;
           const message =
             error instanceof Error ? error.message : "Sitzung konnte nicht gespeichert werden";
           if (error instanceof SessionConflictError) {
@@ -875,6 +878,7 @@ export default function App() {
           }
           setSessionMessage(message);
           console.error("Failed to save session:", error);
+          return false;
         });
     };
     pendingSaveRef.current = queueSave;
@@ -1201,21 +1205,23 @@ export default function App() {
     }
   };
 
-  const finishEditorSave = async () => {
+  const canLeaveEditor = async () => {
+    if (route.view === "history") return true;
     if (saveTimerRef.current !== null && pendingSaveRef.current) {
       window.clearTimeout(saveTimerRef.current);
       pendingSaveRef.current();
     }
-    await saveChainRef.current;
+    const saved = await saveChainRef.current;
+    return saved || window.confirm('Die letzten Änderungen konnten nicht gespeichert werden. Sitzung trotzdem verlassen?');
   };
 
   const handleShowHistory = async () => {
-    await finishEditorSave();
+    if (!await canLeaveEditor()) return;
     navigate("/sessions");
   };
 
   const handleStartNewSession = async () => {
-    await finishEditorSave();
+    if (!await canLeaveEditor()) return;
     resetSession();
     navigate("/");
   };
