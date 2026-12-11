@@ -204,7 +204,7 @@ kubectl rollout status deployment/tops-frontend -n tops
 Agenda detection uses the `AGENDA_DETECTION_*` values in
 `backend/configmap.yaml` (LLM default off, 8-second timeout per chunk, no SDK
 retries). Explicit API `use_llm` / pipeline `agenda_use_llm` overrides the server
-default; model/prompt alone does not enable it. See the [configuration contract](../README.md#llm-nutzung-für-automatische-top-zuordnung).
+default; model/prompt alone does not enable it. See the [configuration contract](../docs/konfiguration.md#llm-nutzung-für-automatische-top-zuordnung).
 Restart backend pods after ConfigMap changes to load the new values.
 
 Model/stream settings are shared with Compose: [configuration](../docs/llm-configuration.md). For native llama.cpp, configure server load/KV-cache settings on the separate model deployment and mount optional local tokenizer assets into the backend.
