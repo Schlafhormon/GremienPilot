@@ -5,13 +5,9 @@
 </p>
 
 GremienPilot erstellt aus der Audioaufnahme einer Gremiensitzung einen **Protokollentwurf**.
-Die Anwendung schreibt das Gespräch mit, hält die Wortbeiträge verschiedener Personen auseinander
-und fasst sie nach Tagesordnungspunkten zusammen. Liegt die Einladung als PDF vor, kann
+Die Anwendung schreibt das Gespräch mit, kann Personen anhand gespeicherter Sprecherprofile
+wiedererkennen und fasst die Beiträge nach Tagesordnungspunkten zusammen. Liegt die Einladung als PDF vor, kann
 GremienPilot daraus die Tagesordnung übernehmen.
-
-Für die **Sprecherwiedererkennung** aktivieren Sie bei Bedarf **„Sprecher dauerhaft merken“**.
-Sie können dann Sprecherprofile speichern. Bei späteren Sitzungen schlägt GremienPilot
-passende Namen vor, die Sie bestätigen oder korrigieren können.
 
 Im Browser prüfen Sie, wer was gesagt hat, korrigieren den Entwurf und exportieren
 das Protokoll als Word-Datei (DOCX), PDF oder Textdatei. GremienPilot verarbeitet
