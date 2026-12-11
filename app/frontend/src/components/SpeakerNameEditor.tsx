@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useId, useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import {
   archiveSpeakerProfile,
   backfillSpeakerEmbeddings,
@@ -28,6 +28,7 @@ interface SpeakerNameEditorProps {
   sessionId?: string | null;
   rememberSpeakers?: boolean;
   audioUrl?: string;
+  initiallyExpanded?: boolean;
 }
 
 type ReviewStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -70,6 +71,7 @@ export default function SpeakerNameEditor({
   sessionId,
   rememberSpeakers = false,
   audioUrl,
+  initiallyExpanded = true,
 }: SpeakerNameEditorProps) {
   const speakerInfo = useMemo(() => {
     const speakers = new Map<string, { sample: string; start: number; lineIndex: number }>();
@@ -83,7 +85,8 @@ export default function SpeakerNameEditor({
     return Array.from(speakers.entries()).map(([id, value]) => ({ id, ...value }));
   }, [transcript]);
 
-  const [isExpanded, setIsExpanded] = useState(true);
+  const [isExpanded, setIsExpanded] = useState(initiallyExpanded);
+  const editorId = useId();
   const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({});
   const [profiles, setProfiles] = useState<SpeakerProfile[]>([]);
   const [observations, setObservations] = useState<SpeakerObservation[]>([]);
@@ -517,15 +520,14 @@ export default function SpeakerNameEditor({
     <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
       <button
         type="button"
-        onClick={() => setIsExpanded(!isExpanded)}
+        onClick={() => setIsExpanded((expanded) => !expanded)}
+        aria-expanded={isExpanded}
+        aria-controls={isExpanded ? editorId : undefined}
         className="w-full px-4 py-3 flex items-center justify-between bg-gray-50 hover:bg-gray-100 transition-colors"
       >
         <span className="flex flex-wrap items-center gap-2 text-left">
           <span className="font-medium text-gray-700">
-            Sprecher umbenennen und Profile prüfen
-            <span className="ml-2 text-sm font-normal text-gray-500">
-              (optional)
-            </span>
+            Sprecher benennen
           </span>
           <span className="rounded-full bg-white px-2 py-0.5 text-xs font-medium text-gray-500">
             {namedCount}/{speakerInfo.length} benannt
@@ -541,39 +543,18 @@ export default function SpeakerNameEditor({
             </span>
           )}
         </span>
-        <span className="text-gray-400 text-lg">
+        <span aria-hidden="true" className="text-gray-400 text-lg">
           {isExpanded ? '▲' : '▼'}
         </span>
       </button>
 
       {isExpanded && (
-        <div className="p-4 space-y-4 border-t border-gray-200">
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
-              <div className="text-xs font-medium uppercase text-gray-400">Erkannt</div>
-              <div className="mt-1 text-sm font-semibold text-gray-900">
-                {speakerInfo.length} Sprecher
-              </div>
-            </div>
-            <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
-              <div className="text-xs font-medium uppercase text-gray-400">Benannt</div>
-              <div className={`mt-1 text-sm font-semibold ${namedCount === speakerInfo.length ? 'text-green-700' : 'text-yellow-700'}`}>
-                {namedCount}/{speakerInfo.length}
-              </div>
-            </div>
-            <div className="rounded-md border border-gray-200 bg-gray-50 px-3 py-2">
-              <div className="text-xs font-medium uppercase text-gray-400">Profile</div>
-              <div className="mt-1 text-sm font-semibold text-gray-900">
-                {rememberSpeakers ? `${suggestedCount} Vorschläge` : 'Aus'}
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-md border border-blue-200 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+        <div id={editorId} className="space-y-4 border-t border-gray-200 p-4">
+          <p className="text-sm text-gray-600">
             {rememberSpeakers
-              ? 'Bestätigen Sie passende Vorschläge oder geben Sie pro lokalem Sprecher den korrekten Namen ein. Dauerhafte Profile entstehen erst durch eine ausdrückliche Aktion.'
-              : 'Geben Sie bei Bedarf Namen für diese Sitzung ein. Dauerhafte Sprecherprofile sind ausgeschaltet und werden in diesem Durchlauf nicht vorgeschlagen oder gespeichert.'}
-          </div>
+              ? 'Die hier eingegebenen Namen gelten für diese Sitzung. Dauerhafte Profile können Sie ausdrücklich zuordnen oder speichern.'
+              : 'Dauerhafte Sprecherprofile sind ausgeschaltet.'}
+          </p>
 
           {sessionId && reviewStatus === 'loading' && (
             <div className="text-sm text-gray-600">Sprecherprofile werden geladen...</div>
@@ -605,7 +586,7 @@ export default function SpeakerNameEditor({
                     <span className="text-sm font-mono text-gray-500">{id}</span>
                   </div>
                   <span className="text-gray-400 mt-1">→</span>
-                  <div className="flex-1 min-w-64">
+                  <div className="min-w-0 flex-1">
                     <input
                       type="text"
                       value={currentName}
@@ -670,7 +651,7 @@ export default function SpeakerNameEditor({
                         disabled={!mergeTargets[id]}
                         className="px-3 py-1.5 text-sm bg-gray-900 text-white rounded hover:bg-gray-700 disabled:bg-gray-200 disabled:text-gray-400"
                       >
-                        Mergen
+                        Verbinden
                       </button>
                     </div>
                   )}
@@ -778,16 +759,16 @@ export default function SpeakerNameEditor({
           })}
 
           {sessionId && rememberSpeakers && (
-            <div className="border-t border-gray-200 pt-4">
-              <h3 className="text-sm font-medium text-gray-900 mb-2">
+            <details className="border-t border-gray-200 pt-4">
+              <summary className="cursor-pointer text-sm font-medium text-gray-900">
                 Gespeicherte Profile verwalten
-              </h3>
+              </summary>
               {profiles.length === 0 ? (
-                <p className="text-sm text-gray-500">
+                <p className="mt-2 text-sm text-gray-500">
                   Noch keine gespeicherten Sprecherprofile vorhanden.
                 </p>
               ) : (
-                <div className="flex flex-wrap gap-2 items-center">
+                <div className="mt-2 flex flex-wrap items-center gap-2">
                   <select
                     value={selectedProfileId}
                     onChange={(event) => handleProfileSelection(event.target.value)}
@@ -841,7 +822,7 @@ export default function SpeakerNameEditor({
                   </button>
                 </div>
               )}
-            </div>
+            </details>
           )}
         </div>
       )}

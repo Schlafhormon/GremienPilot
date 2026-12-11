@@ -43,6 +43,7 @@ import type {
   ExportMetadata,
   PipelineJob,
   PipelineResultResponse,
+  ProcessingStepProps,
   SessionResponse,
   SessionSavePayload,
   SpeakerObservation,
@@ -124,6 +125,7 @@ function readRoute(): AppRoute {
 function serializeSessionPayload(payload: SessionSavePayload): string {
   const contentPayload = { ...payload };
   delete contentPayload.revision;
+  delete contentPayload.current_step;
   // Server bookkeeping is not an editor change. Otherwise each successful
   // autosave schedules another one when summary timestamps are refreshed.
   contentPayload.summary_states = Object.fromEntries(Object.entries(payload.summary_states ?? {}).map(([key, state]) => {
@@ -236,28 +238,6 @@ function replaceExactLabels<T>(value: T, replacements: Record<string, string>): 
   return visit(value) as T;
 }
 
-function hasFreshSessionSummaries(session: SessionResponse | SessionDraft): boolean {
-  const states = normalizeSummaryStates(session.summary_states);
-  if (Object.keys(states).length > 0) {
-    return hasAnySummaryArtifact(session) && Object.values(states).every(
-      (state) => state.status === 'ready'
-    );
-  }
-  return hasAnySummaryArtifact(session);
-}
-
-function hasAgendaUncertainty(
-  agendaDetection?: AgendaDetectionResponse | null
-): boolean {
-  if (!agendaDetection) {
-    return false;
-  }
-  return (
-    (agendaDetection.uncertain_count ?? 0) > 0 ||
-    (agendaDetection.segments ?? []).some((segment) => segment.uncertain)
-  );
-}
-
 function hasTechnicalProcessingFailure(session: SessionResponse, detection?: AgendaDetectionResponse | null): boolean {
   const usage = (detection ?? session.agenda_proposals?.result)?.llm;
   return Boolean(usage?.enabled && ['failed', 'partial_failure', 'fallback', 'partial_fallback'].includes(usage.status)) ||
@@ -266,52 +246,6 @@ function hasTechnicalProcessingFailure(session: SessionResponse, detection?: Age
 }
 
 const INCOMPLETE_PIPELINE_NOTICE = "Automatische Verarbeitung technisch unvollständig. Bitte prüfen Sie die Fehlermeldungen und fehlenden Zuordnungen oder Zusammenfassungen.";
-
-function hasReviewUncertainty(
-  session: SessionResponse,
-  warnings: string[] = [],
-  agendaDetection?: AgendaDetectionResponse | null
-): boolean {
-  const transcriptLength = session.transcript?.length ?? 0;
-  const assignments = session.assignments ?? [];
-  if (transcriptLength > 0 && session.skipped_assignment) {
-    return true;
-  }
-  if (transcriptLength > 0 && !session.skipped_assignment) {
-    if (assignments.length !== transcriptLength) {
-      return true;
-    }
-    if (assignments.some((assignment) => assignment === null || assignment === undefined)) {
-      return true;
-    }
-  }
-
-  if (warnings.length > 0) {
-    return true;
-  }
-
-  const proposals = session.agenda_proposals;
-  const detection = agendaDetection ?? proposals?.result;
-  if (transcriptLength > 0 && session.tops.length > 0 && !session.skipped_assignment &&
-      !proposalsAreValid(proposals, session.tops, session.top_ids ?? [], session.transcript ?? [])) {
-    return true;
-  }
-  if (hasAgendaUncertainty(detection) || (detection?.warnings?.length ?? 0) > 0) {
-    return true;
-  }
-
-  const reviews = normalizeSummaryReviews(session.summary_reviews);
-  return Object.values(reviews).some((review) => {
-    const warningsForTop = review.review_warnings ?? [];
-    const hasBlockingWarning = warningsForTop.some((warning) =>
-      ["warning", "error"].includes(String(warning.severity ?? "").toLowerCase())
-    );
-    const hasStructuredUncertainty = Boolean(
-      review.structured?.uncertainties?.some((item) => item.trim())
-    );
-    return hasBlockingWarning || hasStructuredUncertainty;
-  });
-}
 
 function hasAnySummary(session: SessionResponse | SessionDraft): boolean {
   return Object.values(session.summaries ?? {}).some(
@@ -324,27 +258,6 @@ function hasAnySummaryArtifact(session: SessionResponse | SessionDraft): boolean
     return true;
   }
   return Object.keys(session.summary_reviews ?? {}).length > 0;
-}
-
-function getTranscriptSpeakers(transcript: TranscriptLine[] = []): string[] {
-  return Array.from(new Set(transcript.map((line) => line.speaker).filter(Boolean)));
-}
-
-function hasUnverifiedSpeakers(
-  session: SessionResponse,
-  observations: SpeakerObservation[] = []
-): boolean {
-  const speakers = getTranscriptSpeakers(session.transcript ?? []);
-  if (speakers.length === 0) {
-    return false;
-  }
-  if (observations.some((observation) => observation.status === "suggested")) {
-    return true;
-  }
-  return speakers.some((speaker) => {
-    const displayName = (session.speaker_names ?? {})[speaker]?.trim();
-    return !displayName || displayName.toLowerCase() === speaker.toLowerCase();
-  });
 }
 
 function applySuggestedSpeakerNames(
@@ -378,9 +291,10 @@ export default function App() {
   // Current step in wizard
   const [currentStep, setCurrentStep] = useState(1);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [processingProgress, setProcessingProgress] = useState(0);
-  const [processingStatus, setProcessingStatus] = useState("");
-  const [processingError, setProcessingError] = useState<string | null>(null);
+  const [startPhase, setStartPhase] = useState<ProcessingStepProps['startPhase']>('preparing');
+  const [pipelineIssue, setPipelineIssue] = useState<ProcessingStepProps['issue']>(null);
+  const [isCancellingPipeline, setIsCancellingPipeline] = useState(false);
+  const pipelineRequestRef = useRef(0);
 
   // Backend status
   const [backendAvailable, setBackendAvailable] = useState<boolean | null>(
@@ -444,7 +358,6 @@ export default function App() {
   const [pipelineJob, setPipelineJob] = useState<PipelineJob | null>(null);
   const [pipelineNotice, setPipelineNotice] = useState<string | null>(null);
   const [openingRetainedResult, setOpeningRetainedResult] = useState(false);
-  const [directProtocolAvailable, setDirectProtocolAvailable] = useState(false);
   const [restoreCandidate, setRestoreCandidate] = useState<{
     sessionId: string | null;
     pipelineId: string | null;
@@ -457,6 +370,8 @@ export default function App() {
     () => readRoute().sessionId !== null
   );
   const lastSavedPayloadRef = useRef<string | null>(null);
+  const loadedSessionBaselineRef = useRef<string | null>(null);
+  const pendingSaveRef = useRef<(() => void) | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const sessionRevisionRef = useRef<number | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
@@ -498,15 +413,6 @@ export default function App() {
   const summariesAreFresh = Object.values(effectiveSummaryStates).every(
     (state) => state.status === 'ready'
   );
-  const hasFreshSummariesInState = hasAnySummaryArtifact({
-    tops,
-    transcript,
-    assignments,
-    speaker_names: speakerNames,
-    summaries,
-    summary_reviews: summaryReviews,
-    skipped_assignment: skippedAssignment,
-  }) && summariesAreFresh;
   const hasSummaryArtifactsInState = hasAnySummaryArtifact({
     tops,
     transcript,
@@ -613,9 +519,15 @@ export default function App() {
   useEffect(() => {
     latestPayloadRef.current = buildSessionPayload();
     currentPayloadRef.current = serializeSessionPayload(latestPayloadRef.current);
+    if (loadedSessionBaselineRef.current && loadedSessionBaselineRef.current === latestPayloadRef.current.session_id) {
+      // Opening the review normalizes legacy fields for display. Only save subsequent edits.
+      lastSavedPayloadRef.current = currentPayloadRef.current;
+      loadedSessionBaselineRef.current = null;
+    }
   }, [buildSessionPayload]);
 
   const applySession = useCallback((session: SessionResponse | SessionDraft, preserveSummaryPreferences = false) => {
+    pipelineRequestRef.current += 1;
     summaryBaselineRef.current = session;
     if (!preserveSummaryPreferences) setLlmSettings(settings => ({ ...settings,
       summaryStyle: session.summary_style ?? DEFAULT_LLM_SETTINGS.summaryStyle,
@@ -632,7 +544,9 @@ export default function App() {
     setSessionConflict(null);
     saveConflictRef.current = false;
     setJobId(session.job_id ?? null);
-    setCurrentStep(session.current_step ?? 1);
+    // Older clients saved the export screen as the final pipeline step.
+    const hasReview = Boolean(session.transcript?.length) || (session.current_step ?? 1) >= 2;
+    setCurrentStep(hasReview ? 2 : 1);
     setTops(session.tops ?? EMPTY_TOPS);
     setTopIds(
       session.top_ids?.length === (session.tops?.length ?? 0)
@@ -688,15 +602,20 @@ export default function App() {
     setSummaryJob(
       "latest_summary_job" in session ? session.latest_summary_job ?? null : null
     );
-    setPipelineNotice("latest_pipeline" in session && session.latest_pipeline?.status === 'failed'
-      ? `Verarbeitung fehlgeschlagen (${session.latest_pipeline.stage}). ${session.latest_pipeline.error ?? ''} Gespeicherte Ergebnisse bleiben erhalten.` : null);
-    setDirectProtocolAvailable(false);
+    setPipelineNotice(restored.latest_pipeline?.status === 'failed'
+      ? restored.latest_pipeline.error || 'Die Verarbeitung ist fehlgeschlagen.'
+      : restored.latest_pipeline?.status === 'cancelled' ? 'Verarbeitung abgebrochen.'
+      : hasTechnicalProcessingFailure(restored) ? INCOMPLETE_PIPELINE_NOTICE : null);
     setIsProcessing(false);
     setIsGeneratingSummary(false);
-    setProcessingError(null);
-    setProcessingStatus("");
-    setProcessingProgress(0);
+    setPipelineIssue(null);
+    setIsCancellingPipeline(false);
   }, []);
+
+  const openSavedSession = useCallback((session: SessionResponse) => {
+    loadedSessionBaselineRef.current = session.session_id;
+    applySession(session);
+  }, [applySession]);
 
   const applyPipelineResult = useCallback((result: PipelineResultResponse) => {
     if (result.pipeline.retained_result_available) {
@@ -705,8 +624,7 @@ export default function App() {
       setPipelineJob(result.pipeline);
       setPipelineId(null);
       setIsProcessing(false);
-      setProcessingError(null);
-      setDirectProtocolAvailable(false);
+      setPipelineIssue(null);
       setPipelineNotice('Die Sitzung wurde während der Verarbeitung geändert. Das berechnete Ergebnis steht als eigene Sitzung bereit.');
       localStorage.removeItem(ACTIVE_PIPELINE_KEY);
       return;
@@ -728,22 +646,8 @@ export default function App() {
         speakerReplacements
       ),
     };
-    const completedPipeline = result.pipeline;
-    const warnings = result.warnings ?? completedPipeline.warnings ?? [];
+    const completedPipeline = { ...result.pipeline, warnings: result.warnings?.length ? result.warnings : result.pipeline.warnings };
     const agendaDetectionResult = result.agenda_detection ?? null;
-    const needsReview = hasReviewUncertainty(
-      sessionWithSuggestedSpeakers,
-      warnings,
-      agendaDetectionResult
-    );
-    const needsSpeakerReview = hasUnverifiedSpeakers(
-      sessionWithSuggestedSpeakers,
-      speakerObservations
-    );
-    const fastComplete = result.session.processing_mode === 'fast' && completedPipeline.status === 'completed' &&
-      !hasTechnicalProcessingFailure(sessionWithSuggestedSpeakers, agendaDetectionResult) && hasFreshSessionSummaries(sessionWithSuggestedSpeakers);
-    const shouldReviewBeforeProtocol = !fastComplete && (needsReview || needsSpeakerReview);
-
     applySession(sessionWithSuggestedSpeakers, activeSessionIdRef.current === result.session.session_id);
 
     setPipelineJob(completedPipeline);
@@ -753,19 +657,10 @@ export default function App() {
       (agendaDetectionResult ? { version: 1, source: null, result: agendaDetectionResult } : null));
     setAgendaDetectionError(null);
     setIsProcessing(false);
-    setProcessingProgress(100);
-    setProcessingStatus("Pipeline abgeschlossen");
-    setProcessingError(null);
-    setDirectProtocolAvailable(false);
-    setPipelineNotice(
-      hasTechnicalProcessingFailure(sessionWithSuggestedSpeakers, agendaDetectionResult)
-        ? INCOMPLETE_PIPELINE_NOTICE
-        : fastComplete ? "Fast-Verarbeitung abgeschlossen – ohne automatische Inhaltsprüfung. Sie können das Protokoll direkt bearbeiten."
-        : shouldReviewBeforeProtocol
-        ? "Automatische Verarbeitung beendet. Prüfen Sie Sprecher, Zuordnungen und Zusammenfassungen an den markierten Stellen."
-        : "Automatische Verarbeitung abgeschlossen. Das Protokoll ist vorbereitet."
-    );
-    setCurrentStep(shouldReviewBeforeProtocol ? 2 : 3);
+    setPipelineIssue(null);
+    setPipelineNotice(hasTechnicalProcessingFailure(sessionWithSuggestedSpeakers, agendaDetectionResult)
+      ? INCOMPLETE_PIPELINE_NOTICE : null);
+    setCurrentStep(2);
 
     try {
       localStorage.removeItem(ACTIVE_PIPELINE_KEY);
@@ -775,6 +670,7 @@ export default function App() {
   }, [applySession]);
 
   const resetSession = useCallback(() => {
+    pipelineRequestRef.current += 1;
     pdfRequestRef.current += 1;
     pdfAbortRef.current?.abort();
     setIsExtractingPdf(false);
@@ -802,7 +698,6 @@ export default function App() {
     setPipelineId(null);
     setPipelineJob(null);
     setPipelineNotice(null);
-    setDirectProtocolAvailable(false);
     setCurrentStep(1);
     setAudioFile(null);
     setPdfFile(null);
@@ -827,9 +722,8 @@ export default function App() {
     setIsGeneratingSummary(false);
     setSummaryJob(null);
     setIsProcessing(false);
-    setProcessingError(null);
-    setProcessingStatus("");
-    setProcessingProgress(0);
+    setPipelineIssue(null);
+    setIsCancellingPipeline(false);
     setSessionMessage(null);
     setRestoreCandidate(null);
     lastSavedPayloadRef.current = null;
@@ -856,7 +750,8 @@ export default function App() {
       const storedSessionId = localStorage.getItem(ACTIVE_SESSION_KEY);
       const storedPipelineId = localStorage.getItem(ACTIVE_PIPELINE_KEY);
       const storedDraft = localStorage.getItem(SESSION_DRAFT_KEY);
-      const draft = storedDraft ? (JSON.parse(storedDraft) as SessionDraft) : null;
+      const cached = storedDraft ? (JSON.parse(storedDraft) as SessionDraft) : null;
+      const draft = cached && (!storedSessionId || cached.session_id === storedSessionId) ? cached : null;
 
       if (storedSessionId || storedPipelineId || draft?.session_id || draft?.pipeline_id) {
         setRestoreCandidate({
@@ -923,7 +818,12 @@ export default function App() {
       }
       localStorage.setItem(SESSION_DRAFT_KEY, JSON.stringify(draft));
     } catch (e) {
-      console.error("Failed to save local session draft:", e);
+      // Large transcripts can exceed the browser quota. Keep the server session as the restore target.
+      if (e instanceof DOMException && e.name === 'QuotaExceededError') {
+        localStorage.removeItem(SESSION_DRAFT_KEY);
+      } else {
+        console.error("Failed to save local session draft:", e);
+      }
     }
 
     const serializedPayload = serializeSessionPayload({
@@ -934,7 +834,9 @@ export default function App() {
       return;
     }
 
-    saveTimerRef.current = window.setTimeout(() => {
+    const queueSave = () => {
+      pendingSaveRef.current = null;
+      saveTimerRef.current = null;
       const targetSessionId = sessionId;
       saveChainRef.current = saveChainRef.current
         .then(async () => {
@@ -974,9 +876,12 @@ export default function App() {
           setSessionMessage(message);
           console.error("Failed to save session:", error);
         });
-    }, 500);
+    };
+    pendingSaveRef.current = queueSave;
+    saveTimerRef.current = window.setTimeout(queueSave, 500);
 
     return () => {
+      pendingSaveRef.current = null;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
@@ -998,41 +903,60 @@ export default function App() {
 
   const updatePipelineProcessingState = useCallback((status: PipelineJob) => {
     setPipelineJob(status);
-    setPipelineId(status.pipeline_id);
+    setPipelineId(status.status === 'cancelled' || status.status === 'failed' ? null : status.pipeline_id);
     setJobId(status.transcription_job_id ?? null);
-    if (status.session_id) {
+    if (status.session_id && status.status !== 'completed') {
       setSessionId(status.session_id);
       activeSessionIdRef.current = status.session_id;
     }
-    setProcessingProgress(status.progress);
-    setProcessingStatus("");
   }, []);
 
   const pollPipelineToResult = useCallback(
     async (activePipelineId: string, initialStatus?: PipelineJob) => {
+      const request = ++pipelineRequestRef.current;
+      let latestStatus = initialStatus;
+      const onStatus = (status: PipelineJob) => {
+        if (request !== pipelineRequestRef.current) return;
+        latestStatus = status;
+        updatePipelineProcessingState(status);
+      };
       setIsProcessing(true);
-      setProcessingError(null);
-      if (initialStatus) {
-        updatePipelineProcessingState(initialStatus);
-      }
+      setPipelineIssue(null);
+      if (initialStatus) onStatus(initialStatus);
 
-      const completedStatus =
-        initialStatus?.status === "completed"
+      try {
+        const completedStatus = initialStatus?.status === 'completed'
           ? initialStatus
-          : await pollPipeline(activePipelineId, updatePipelineProcessingState);
-      updatePipelineProcessingState(completedStatus);
-      const result = await getPipelineResult(activePipelineId);
-      applyPipelineResult(result);
+          : await pollPipeline(activePipelineId, onStatus);
+        if (request !== pipelineRequestRef.current) return;
+        onStatus(completedStatus);
+        const result = await getPipelineResult(activePipelineId);
+        if (request === pipelineRequestRef.current) applyPipelineResult(result);
+      } catch (error) {
+        if (request !== pipelineRequestRef.current) return;
+        if (latestStatus?.status === 'failed' || latestStatus?.status === 'cancelled') {
+          localStorage.removeItem(ACTIVE_PIPELINE_KEY);
+          setIsCancellingPipeline(false);
+          setPipelineIssue(null);
+          return;
+        }
+        const kind = latestStatus?.status === 'completed' ? 'result' : 'status';
+        const fallback = kind === 'result' ? 'Das Verarbeitungsergebnis konnte nicht geladen werden.' : 'Der Verarbeitungsstatus konnte nicht abgerufen werden.';
+        setPipelineIssue({ kind, message: error instanceof Error ? error.message : fallback });
+      }
     },
     [applyPipelineResult, updatePipelineProcessingState]
   );
 
+  const previousViewRef = useRef(route.view);
   useEffect(() => {
+    const fromHistory = previousViewRef.current === 'history';
+    previousViewRef.current = route.view;
     if (route.view !== "editor" || !route.sessionId) {
       setIsLoadingRouteSession(false);
       return;
     }
-    if (activeSessionIdRef.current === route.sessionId) {
+    if (!fromHistory && activeSessionIdRef.current === route.sessionId) {
       setIsLoadingRouteSession(false);
       return;
     }
@@ -1043,24 +967,13 @@ export default function App() {
     loadSession(route.sessionId)
       .then((restored) => {
         if (cancelled) return;
-        applySession(restored);
-        lastSavedPayloadRef.current = serializeSessionPayload({
-          ...restored,
-          transcript: restored.transcript ?? [],
-        });
+        openSavedSession(restored);
         const activePipeline = restored.latest_pipeline;
         if (
           activePipeline &&
           (activePipeline.status === "pending" || activePipeline.status === "processing")
         ) {
-          void pollPipelineToResult(activePipeline.pipeline_id, activePipeline).catch((error) => {
-            if (cancelled) return;
-            const message =
-              error instanceof Error ? error.message : "Pipeline konnte nicht fortgesetzt werden";
-            setProcessingError(message);
-            setProcessingStatus(`Fehler: ${message}`);
-            setIsProcessing(true);
-          });
+          void pollPipelineToResult(activePipeline.pipeline_id, activePipeline);
         }
       })
       .catch((error) => {
@@ -1076,7 +989,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [applySession, pollPipelineToResult, route.sessionId, route.view]);
+  }, [openSavedSession, pollPipelineToResult, route.sessionId, route.view]);
 
   const activeSummaryJobId =
     summaryJob && ['pending', 'processing', 'cancelling'].includes(summaryJob.status)
@@ -1152,27 +1065,23 @@ export default function App() {
       if (restoreCandidate.pipelineId) {
         const status = await getPipelineStatus(restoreCandidate.pipelineId);
         setRestoreCandidate(null);
-        // Apply the session ID together with its loaded editing state. Setting
-        // it before the result arrives would attach the empty form to this ID.
-        setPipelineJob(status);
         if (status.status === "completed") {
-          setPipelineId(status.pipeline_id);
-          const result = await getPipelineResult(status.pipeline_id);
-          applyPipelineResult(result);
+          await pollPipelineToResult(status.pipeline_id, status);
         } else if (status.status === "failed" || status.status === "cancelled") {
+          setPipelineJob(status);
           try {
             localStorage.removeItem(ACTIVE_PIPELINE_KEY);
           } catch (e) {
             console.error("Failed to clear active pipeline id:", e);
           }
           setPipelineId(null);
-          setDirectProtocolAvailable(false);
-          const inactiveMessage = status.error || "Pipeline ist nicht mehr aktiv";
+          const inactiveMessage = status.error || (status.status === 'cancelled'
+            ? 'Verarbeitung abgebrochen' : 'Die Verarbeitung ist fehlgeschlagen');
           const fallbackSessionId = status.session_id ?? restoreCandidate.sessionId;
           if (fallbackSessionId) {
             try {
               const restored = await loadSession(fallbackSessionId);
-              applySession(restored);
+              openSavedSession(restored);
               setPipelineId(null);
               setSessionMessage(`${inactiveMessage}. Gespeicherte Sitzung wurde geladen.`);
             } catch (loadError) {
@@ -1194,48 +1103,17 @@ export default function App() {
             setSessionMessage(inactiveMessage);
           }
         } else {
-          setPipelineId(status.pipeline_id);
-          void pollPipelineToResult(status.pipeline_id, status).catch((error) => {
-            const message =
-              error instanceof Error ? error.message : "Pipeline konnte nicht fortgesetzt werden";
-            setProcessingError(message);
-            setProcessingStatus(`Fehler: ${message}`);
-            setIsProcessing(true);
-          });
+          void pollPipelineToResult(status.pipeline_id, status);
         }
       } else if (restoreCandidate.sessionId) {
         const restored = await loadSession(restoreCandidate.sessionId);
-        applySession(restored);
-        if ((restored.current_step ?? 1) === 2 && hasAnySummaryArtifact(restored)) {
-          const canGoDirect =
-            hasFreshSessionSummaries(restored) && !hasReviewUncertainty(restored);
-          setDirectProtocolAvailable(canGoDirect);
-          setPipelineNotice(
-            hasTechnicalProcessingFailure(restored) ? INCOMPLETE_PIPELINE_NOTICE : canGoDirect
-              ? "Automatische Verarbeitung abgeschlossen. Sie können direkt zum Protokoll wechseln oder die Zuordnung prüfen."
-              : "Automatische Verarbeitung abgeschlossen. Bitte prüfen Sie unsichere Zuordnungen vor dem Protokoll."
-          );
+        openSavedSession(restored);
+        const activePipeline = restored.latest_pipeline;
+        if (activePipeline?.status === 'pending' || activePipeline?.status === 'processing') {
+          void pollPipelineToResult(activePipeline.pipeline_id, activePipeline);
         }
-        lastSavedPayloadRef.current = serializeSessionPayload({
-          ...restored,
-          transcript: restored.transcript ?? [],
-          summaries: normalizeSummaries(restored.summaries),
-          summary_reviews: normalizeSummaryReviews(restored.summary_reviews),
-        });
       } else if (restoreCandidate.draft) {
         applySession(restoreCandidate.draft);
-        if ((restoreCandidate.draft.current_step ?? 1) === 2 && hasAnySummaryArtifact(restoreCandidate.draft)) {
-          const draftSession = restoreCandidate.draft as SessionResponse;
-          const canGoDirect =
-            hasFreshSessionSummaries(restoreCandidate.draft) &&
-            !hasReviewUncertainty(draftSession);
-          setDirectProtocolAvailable(canGoDirect);
-          setPipelineNotice(
-            hasTechnicalProcessingFailure(draftSession) ? INCOMPLETE_PIPELINE_NOTICE : canGoDirect
-              ? "Automatische Verarbeitung abgeschlossen. Sie können direkt zum Protokoll wechseln oder die Zuordnung prüfen."
-              : "Automatische Verarbeitung abgeschlossen. Bitte prüfen Sie unsichere Zuordnungen vor dem Protokoll."
-          );
-        }
       }
       if (activeSessionIdRef.current) {
         navigate(
@@ -1263,22 +1141,19 @@ export default function App() {
   const startPipeline = async () => {
     if (!audioFile) return;
 
+    const request = ++pipelineRequestRef.current;
     setIsProcessing(true);
-    setProcessingProgress(0);
-    setProcessingStatus("Audio wird hochgeladen und Pipeline gestartet...");
-    setProcessingError(null);
+    setStartPhase('preparing');
+    setPipelineJob(null);
+    setPipelineId(null);
+    setPipelineIssue(null);
     setPipelineNotice(null);
-    setDirectProtocolAvailable(false);
 
     try {
       const submittedTops = skipAgendaDetection
         ? []
         : tops.map((top) => top.trim()).filter(Boolean);
-      const shouldAutoDetectTopsFromPdf =
-        (autoDetectTopsFromPdf || Boolean(pdfFile)) && submittedTops.length === 0;
-      if (shouldAutoDetectTopsFromPdf && !skipAgendaDetection && !pdfFile) {
-        throw new Error('PDF-Erkennung ist aktiviert. Bitte Einladung hochladen oder PDF-Erkennung ausschalten.');
-      }
+      const shouldAutoDetectTopsFromPdf = Boolean(pdfFile) && !skipAgendaDetection && submittedTops.length === 0;
       const preparedSession = await saveSession(
         buildSessionPayload({
           current_step: 1,
@@ -1290,6 +1165,7 @@ export default function App() {
           skipped_assignment: skipAgendaDetection,
         })
       );
+      if (request !== pipelineRequestRef.current) return;
       const activeSessionId = preparedSession.session_id;
       setSessionId(activeSessionId);
       activeSessionIdRef.current = activeSessionId;
@@ -1299,6 +1175,7 @@ export default function App() {
       navigate(`/sessions/${encodeURIComponent(activeSessionId)}`, true);
       localStorage.setItem(ACTIVE_SESSION_KEY, activeSessionId);
 
+      setStartPhase('uploading');
       const pipeline = await apiStartPipeline(audioFile, {
         processingMode, enforceTopOrder,
         sessionId: activeSessionId,
@@ -1313,30 +1190,32 @@ export default function App() {
         rememberSpeakers,
         skipAgendaDetection,
       });
-      updatePipelineProcessingState(pipeline);
+      if (request !== pipelineRequestRef.current) return;
       localStorage.setItem(ACTIVE_PIPELINE_KEY, pipeline.pipeline_id);
       await pollPipelineToResult(pipeline.pipeline_id, pipeline);
     } catch (error) {
+      if (request !== pipelineRequestRef.current) return;
       const errorMessage =
-        error instanceof Error ? error.message : "Unbekannter Fehler";
-      console.warn("Pipeline failed:", error);
-      try {
-        localStorage.removeItem(ACTIVE_PIPELINE_KEY);
-      } catch (storageError) {
-        console.error("Failed to clear active pipeline id:", storageError);
-      }
-      if (/abgebrochen|cancel/i.test(errorMessage)) {
-        setProcessingError(errorMessage);
-        setProcessingStatus(`Fehler: ${errorMessage}`);
-        return;
-      }
-      setProcessingError(errorMessage);
-      setProcessingStatus(`Fehler: ${errorMessage}`);
-      setIsProcessing(true);
+        error instanceof Error ? error.message : 'Die Verarbeitung konnte nicht gestartet werden.';
+      setPipelineIssue({ kind: 'start', message: errorMessage });
     }
   };
 
-  const handleStartNewSession = () => {
+  const finishEditorSave = async () => {
+    if (saveTimerRef.current !== null && pendingSaveRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      pendingSaveRef.current();
+    }
+    await saveChainRef.current;
+  };
+
+  const handleShowHistory = async () => {
+    await finishEditorSave();
+    navigate("/sessions");
+  };
+
+  const handleStartNewSession = async () => {
+    await finishEditorSave();
     resetSession();
     navigate("/");
   };
@@ -1359,17 +1238,13 @@ export default function App() {
     }
   };
 
-  const handleReloadCurrentSession = async () => {
-    if (!sessionId) return;
+  const handleReloadCurrentSession = async (targetSessionId = sessionId) => {
+    if (!targetSessionId) return;
     setIsLoadingRouteSession(true);
     try {
-      const restored = await loadSession(sessionId);
-      applySession(restored);
+      const restored = await loadSession(targetSessionId);
+      openSavedSession(restored);
       setSessionMessage(null);
-      lastSavedPayloadRef.current = serializeSessionPayload({
-        ...restored,
-        transcript: restored.transcript ?? [],
-      });
     } catch (error) {
       setSessionMessage(
         error instanceof Error ? error.message : "Sitzung konnte nicht geladen werden"
@@ -1403,27 +1278,13 @@ export default function App() {
     startPipeline();
   };
 
-  const handleStep2Next = () => {
-    setCurrentStep(3);
-    setDirectProtocolAvailable(false);
+  const showEditorStep = (step: 2 | 3) => {
+    setCurrentStep(step);
     setPipelineNotice(null);
-  };
-
-  const handleStep2Back = () => {
-    setDirectProtocolAvailable(false);
-    setPipelineNotice(null);
-    setCurrentStep(1);
-    setTranscript([]);
-    setAssignments([]);
-    setAgendaProposals(null);
-    setAgendaDetectionError(null);
-    setProcessingError(null);
-    setAudioUrl(null);
-  };
-
-  const handleStep3Back = () => {
-    setDirectProtocolAvailable(false);
-    setCurrentStep(2);
+    requestAnimationFrame(() => {
+      document.getElementById('session-steps')?.scrollIntoView({ block: 'start' });
+      document.getElementById('editor-heading')?.focus({ preventScroll: true });
+    });
   };
 
   const handleRegenerateSummaries = async (topIndexes: number[]) => {
@@ -1510,20 +1371,13 @@ export default function App() {
     }
   };
 
-  const handleRetry = () => {
-    setProcessingError(null);
-    setIsProcessing(false);
-  };
-
-  const handleDirectProtocol = () => {
-    if (!hasFreshSummariesInState) {
-      setDirectProtocolAvailable(false);
-      setPipelineNotice("Bitte prüfen Sie die markierten TOP-Zusammenfassungen vor dem Export.");
+  const handleReturnFromProcessing = () => {
+    if (pipelineJob?.session_id && pipelineIssue?.kind !== 'start') {
+      void handleReloadCurrentSession(pipelineJob.session_id);
       return;
     }
-    setCurrentStep(3);
-    setDirectProtocolAvailable(false);
-    setPipelineNotice(null);
+    setPipelineIssue(null);
+    setIsProcessing(false);
   };
 
   const handleDetectAgenda = useCallback(async (fresh = true, resume?: ModelJob) => {
@@ -1633,7 +1487,6 @@ export default function App() {
 
   const handleTranscriptStructureChange = () => {
     setAgendaDetectionError(null);
-    setDirectProtocolAvailable(false);
     setPipelineNotice(null);
   };
 
@@ -1699,7 +1552,6 @@ export default function App() {
     setAgendaDetectionError(null);
     setSkippedAssignment(false);
     setSkipAgendaDetection(false);
-    setDirectProtocolAvailable(false);
     setPipelineNotice('PDF-Tagesordnung übernommen. Die TOP-Zuordnung kann jetzt separat neu berechnet werden.');
     const metadata = pdfCandidate.metadata;
     setExportMetadata(current => ({ ...current,
@@ -1712,30 +1564,33 @@ export default function App() {
   };
 
   const handleCancelPipeline = async () => {
-    if (!pipelineId) return;
+    if (!pipelineId || isCancellingPipeline) return;
 
+    const request = pipelineRequestRef.current;
+    setIsCancellingPipeline(true);
+    setPipelineIssue(null);
     try {
       const cancelled = await cancelPipeline(pipelineId);
-      setPipelineJob(cancelled);
-      setProcessingProgress(cancelled.progress);
-      setProcessingStatus("Pipeline abgebrochen");
-      setProcessingError("Pipeline abgebrochen");
-      setIsProcessing(false);
-      setPipelineId(null);
-      localStorage.removeItem(ACTIVE_PIPELINE_KEY);
+      if (request !== pipelineRequestRef.current) return;
+      pipelineRequestRef.current += 1;
+      updatePipelineProcessingState(cancelled);
+      setIsCancellingPipeline(false);
     } catch (error) {
+      if (request !== pipelineRequestRef.current) return;
       const message =
-        error instanceof Error ? error.message : "Pipeline konnte nicht abgebrochen werden";
-      setProcessingError(message);
-      setProcessingStatus(`Fehler: ${message}`);
+        error instanceof Error ? error.message : 'Die Verarbeitung konnte nicht abgebrochen werden.';
+      setPipelineIssue({ kind: 'cancel', message });
+      setIsCancellingPipeline(false);
+      return;
     }
+    localStorage.removeItem(ACTIVE_PIPELINE_KEY);
   };
 
   if (route.view === "history") {
     return (
       <Layout
         onSettingsClick={() => setIsSettingsOpen(true)}
-        onHistoryClick={() => navigate("/sessions")}
+        onHistoryClick={handleShowHistory}
         onNewSessionClick={handleStartNewSession}
       >
         <LLMSettingsPanel
@@ -1755,8 +1610,7 @@ export default function App() {
   if (isLoadingRouteSession) {
     return (
       <Layout
-        onSettingsClick={() => setIsSettingsOpen(true)}
-        onHistoryClick={() => navigate("/sessions")}
+        onHistoryClick={handleShowHistory}
         onNewSessionClick={handleStartNewSession}
       >
         <div className="rounded-lg border border-gray-200 bg-white p-8 text-center text-gray-600">
@@ -1768,13 +1622,14 @@ export default function App() {
 
   // Filter out empty TOPs for display
   const validTops = tops.filter((t) => t.trim() !== "");
+  const pipelineWarnings = pipelineJob?.warnings ?? [];
 
   return (
     <Layout
       wide={!isProcessing && currentStep > 1}
       onSettingsClick={() => setIsSettingsOpen(true)}
-      onHistoryClick={() => navigate("/sessions")}
-      onNewSessionClick={handleStartNewSession}
+      onHistoryClick={handleShowHistory}
+      onNewSessionClick={currentStep > 1 || isProcessing ? handleStartNewSession : undefined}
     >
       {/* LLM Settings Panel */}
       <LLMSettingsPanel
@@ -1782,7 +1637,14 @@ export default function App() {
         onClose={() => setIsSettingsOpen(false)}
         settings={llmSettings}
         onSettingsChange={setLlmSettings}
-      />
+      >
+        {(currentStep > 1 || isProcessing) && (
+          <section aria-label="Verarbeitung dieser Sitzung" className="space-y-3">
+            <ProcessingModeSwitch mode={processingMode} onChange={handleProcessingModeChange} disabled={modeLocked} existingResults />
+            <TopOrderOption checked={enforceTopOrder} onChange={setEnforceTopOrder} disabled={modeLocked} />
+          </section>
+        )}
+      </LLMSettingsPanel>
 
       {sessionConflict && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-yellow-300 bg-yellow-50 p-4 text-sm text-yellow-900">
@@ -1804,27 +1666,22 @@ export default function App() {
         </div>
       )}
 
-      {(restoreCandidate || sessionMessage) && (
+      {sessionMessage && !sessionConflict && (
+        <p role="alert" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{sessionMessage}</p>
+      )}
+
+      {restoreCandidate && (
         <div className="mb-4 bg-white border border-gray-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-sm font-medium text-gray-800">
-              {sessionId ? "Sitzung aktiv" : "Letzte Sitzung verfügbar"}
-            </div>
-            {sessionMessage && (
-              <div className="text-sm text-yellow-700 mt-1">{sessionMessage}</div>
-            )}
-          </div>
-          <div className="flex gap-2">
-            {restoreCandidate && (
-              <button
-                type="button"
-                onClick={handleRestoreSession}
-                disabled={isRestoringSession}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
-              >
-                {isRestoringSession ? "Wird geladen..." : "Letzte Sitzung fortsetzen"}
-              </button>
-            )}
+          <span className="text-sm font-medium text-gray-800">Letzte Sitzung verfügbar</span>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={handleRestoreSession}
+              disabled={isRestoringSession}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
+            >
+              {isRestoringSession ? "Wird geladen…" : "Letzte Sitzung fortsetzen"}
+            </button>
             <button
               type="button"
               onClick={handleStartNewSession}
@@ -1835,8 +1692,6 @@ export default function App() {
           </div>
         </div>
       )}
-
-      {!isProcessing && <PdfSources result={pdfExtraction ?? agendaProposals?.source?.pdf_extraction} />}
 
       {!isProcessing && <StepIndicator currentStep={currentStep} />}
 
@@ -1850,43 +1705,28 @@ export default function App() {
                 {openingRetainedResult ? 'Ergebnis wird geöffnet…' : 'Ergebnis als eigene Sitzung öffnen'}
               </button>
             )}
-            {directProtocolAvailable && hasFreshSummariesInState &&
-              agendaDetection && !agendaDetectionStale && !hasAgendaUncertainty(agendaDetection) && (
-              <button
-                type="button"
-                onClick={handleDirectProtocol}
-                className="rounded-lg bg-blue-600 px-4 py-2 font-medium text-white hover:bg-blue-700"
-              >
-                Direkt zum Protokoll
-              </button>
-            )}
           </div>
         </div>
       )}
+      {!isProcessing && currentStep === 2 && pipelineWarnings.length > 0 && (
+        <details className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+          <summary className="cursor-pointer">Hinweise zur Verarbeitung ({pipelineWarnings.length})</summary>
+          <ul className="mt-2 list-disc space-y-1 pl-5">
+            {pipelineWarnings.map((warning, index) => <li key={index}>{warning}</li>)}
+          </ul>
+        </details>
+      )}
 
-      {(currentStep !== 1 || isProcessing) && <TopOrderOption checked={enforceTopOrder} onChange={setEnforceTopOrder} disabled={modeLocked} />}
-      {(currentStep !== 1 || isProcessing) && <ProcessingModeSwitch mode={processingMode} onChange={handleProcessingModeChange} disabled={modeLocked} existingResults />}
       {isProcessing ? (
-        <div>
-          <ProcessingStep
-            progress={processingProgress}
-            status={processingStatus}
-            pipeline={pipelineJob}
-            canCancel={Boolean(pipelineId)}
-            onCancel={handleCancelPipeline}
-          />
-          {processingError && (
-            <div className="mt-4 text-center">
-              <p className="text-red-600 mb-4">{processingError}</p>
-              <button
-                onClick={handleRetry}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
-              >
-                Erneut versuchen
-              </button>
-            </div>
-          )}
-        </div>
+        <ProcessingStep
+          startPhase={startPhase}
+          pipeline={pipelineJob}
+          issue={pipelineIssue}
+          cancelling={isCancellingPipeline}
+          onCancel={pipelineId ? handleCancelPipeline : undefined}
+          onRetryStatus={pipelineId && !isCancellingPipeline ? () => void pollPipelineToResult(pipelineId, pipelineJob ?? undefined) : undefined}
+          onReturn={handleReturnFromProcessing}
+        />
       ) : currentStep === 1 ? (
         <UploadStep
           enforceTopOrder={enforceTopOrder}
@@ -1899,6 +1739,7 @@ export default function App() {
           setAudioFile={setAudioFile}
           pdfFile={pdfFile}
           setPdfFile={(file) => { setPdfFile(file); setPdfExtraction(null); }}
+          pdfExtraction={pdfExtraction}
           onPdfExtracted={setPdfExtraction}
           tops={tops}
           setTops={setTops}
@@ -1914,8 +1755,7 @@ export default function App() {
         />
       ) : currentStep === 2 ? (
         <AssignmentStep
-          onNext={handleStep2Next}
-          onBack={handleStep2Back}
+          onNext={() => showEditorStep(3)}
           tops={validTops}
           setTops={setTops}
           topIds={topIds}
@@ -1951,7 +1791,7 @@ export default function App() {
         <SummaryStep
           sessionId={sessionId}
           pipelineIncomplete={!!pipelineJob && pipelineJob.status !== 'completed'}
-          onBack={handleStep3Back}
+          onBack={() => showEditorStep(2)}
           tops={validTops}
           transcript={transcript}
           assignments={assignments}
@@ -1995,6 +1835,7 @@ export default function App() {
           setExportMetadata={setExportMetadata}
         />
       )}
+      {!isProcessing && currentStep > 1 && <PdfSources result={pdfExtraction ?? agendaProposals?.source?.pdf_extraction} />}
     </Layout>
   );
 }

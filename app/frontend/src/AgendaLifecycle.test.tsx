@@ -111,6 +111,7 @@ describe('agenda proposals across real editor state transitions', () => {
     const user = userEvent.setup();
     let view = render(<App />);
     await screen.findByRole('button', { name: 'Alle übernehmen' });
+    await user.click(screen.getByText('TOPs bearbeiten', { selector: 'summary' }));
     if (action === 'TOP zusammenlegen') {
       await user.click(screen.getByRole('button', { name: /Schulbau.*1 Zeilen/ }));
     }
@@ -131,7 +132,7 @@ describe('agenda proposals across real editor state transitions', () => {
     view = await reopen(view);
     expect(screen.getByRole('button', { name: 'Alle übernehmen' })).toBeDisabled();
     expect(screen.getByText(/2 Segmente, 1 unsicher/)).toBeInTheDocument();
-    expect(screen.getByText(/Vorschläge veraltet/)).toBeInTheDocument();
+    expect(screen.getByText(/Vorschläge sind veraltet/)).toBeInTheDocument();
     expect(detectAgenda).not.toHaveBeenCalled();
     view.unmount();
   });
@@ -140,9 +141,11 @@ describe('agenda proposals across real editor state transitions', () => {
     const user = userEvent.setup();
     let view = render(<App />);
     await screen.findByRole('button', { name: 'Alle übernehmen' });
+    await user.click(screen.getByText('TOPs bearbeiten', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: 'TOP hinzufügen' }));
     let resolve!: (value: AgendaDetectionResponse) => void;
     vi.mocked(detectAgenda).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await user.click(screen.getByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: 'TOP-Zuordnung neu berechnen' }));
     await user.click(screen.getByText('TOP 1 Haushalt.'));
     expect(assignments()).toEqual([1, 2]);
@@ -154,7 +157,7 @@ describe('agenda proposals across real editor state transitions', () => {
     expect(assignments()).toEqual([1, 1]);
     await user.click(screen.getByRole('button', { name: 'Alle sicheren übernehmen' }));
     expect(assignments()).toEqual([1, 2]);
-    expect(screen.queryByText(/Vorschläge veraltet/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Vorschläge sind veraltet/)).not.toBeInTheDocument();
     await user.click(screen.getAllByRole('button', { name: 'Übernehmen' })[0]!);
     expect(assignments()).toEqual([0, 2]);
     await user.click(screen.getByText('TOP 1 Haushalt.'));
@@ -185,6 +188,7 @@ describe('agenda proposals across real editor state transitions', () => {
     await screen.findByRole('button', { name: 'Alle übernehmen' });
     let resolve!: (value: AgendaDetectionResponse) => void;
     vi.mocked(detectAgenda).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await user.click(screen.getByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: 'TOP-Zuordnung neu berechnen' }));
     const request = vi.mocked(detectAgenda).mock.calls[0]![0];
     await user.click(screen.getAllByRole('button', { name: 'Bearbeiten' })[0]!);
@@ -209,6 +213,7 @@ describe('agenda proposals across real editor state transitions', () => {
     await user.click(screen.getByText('TOP 1 Haushalt.'));
     const original = draft().agenda_proposals;
     vi.mocked(detectAgenda).mockRejectedValueOnce(new Error('Zeitlimit'));
+    await user.click(screen.getByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: 'TOP-Zuordnung neu berechnen' }));
     await screen.findByText(/Zeitlimit/);
     expect(assignments()).toEqual([null, 1]);
@@ -222,6 +227,7 @@ describe('agenda proposals across real editor state transitions', () => {
     await screen.findByRole('button', { name: 'Alle übernehmen' });
     let resolve!: (value: AgendaDetectionResponse) => void;
     vi.mocked(detectAgenda).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await user.click(screen.getByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: 'TOP-Zuordnung neu berechnen' }));
     const request = vi.mocked(detectAgenda).mock.calls[0]![0];
     vi.mocked(loadSession).mockResolvedValueOnce({ ...stored, session_id: 'session-2', agenda_proposals: null });
@@ -241,6 +247,7 @@ describe('agenda proposals across real editor state transitions', () => {
     const view = render(<App />);
     await screen.findByRole('button', { name: 'Alle übernehmen' });
     await user.click(screen.getByText('TOP 1 Haushalt.'));
+    await user.click(screen.getByText('Zeilen und Segmente bearbeiten', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: 'Zeile mit nächster verbinden' }));
     expect(draft().transcript).toHaveLength(1);
     expect(draft().transcript![0]!.line_id).toBe('line-a');
@@ -269,6 +276,7 @@ describe('agenda proposals across real editor state transitions', () => {
     await user.click(screen.getByText('TOP 1 Haushalt.'));
     await waitFor(() => expect(saveSession).toHaveBeenCalled());
     const submitted = structuredClone(vi.mocked(saveSession).mock.calls[0]![0]);
+    await user.click(screen.getByText('TOPs bearbeiten', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: 'TOP hinzufügen' }));
     expect(draft().summaries).toEqual({ 0: 'Haushaltstext', 2: 'Schulbautext' });
     await act(async () => resolve({ ...submitted, session_id: 'session-1', revision: 2 }));
@@ -277,7 +285,7 @@ describe('agenda proposals across real editor state transitions', () => {
     expect(screen.getByRole('button', { name: 'Alle übernehmen' })).toBeDisabled();
   });
 
-  it.each(['uncertain', 'stale', 'missing', 'warning'])('retains %s review status when restoring from the start screen', async (condition) => {
+  it.each(['uncertain', 'stale', 'missing', 'warning'] as const)('retains %s review status when restoring from the start screen', async (condition) => {
     stored.summaries = { 0: 'Haushaltstext', 1: 'Schulbautext' };
     if (condition === 'missing') stored.agenda_proposals = null;
     if (condition === 'stale') stored.tops = ['Finanzen', 'Schulbau'];
@@ -290,8 +298,15 @@ describe('agenda proposals across real editor state transitions', () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole('button', { name: /letzte sitzung fortsetzen/i }));
-    expect(await screen.findByText(/Bitte prüfen Sie unsichere Zuordnungen vor dem Protokoll/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Direkt zum Protokoll' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Transkript prüfen' })).toBeVisible();
+    const reviewHint = {
+      uncertain: /2 Segmente, 1 unsicher/,
+      stale: /Vorschläge sind veraltet/,
+      missing: /Unsicherheiten sind unbekannt/,
+      warning: /Grenze bitte prüfen/,
+    }[condition];
+    expect(screen.getByText(reviewHint)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Zum Protokoll' })).toBeEnabled();
   });
 });
 
@@ -305,7 +320,8 @@ it('extracts the PDF separately, shows progress and preserves edits until delibe
     return new Promise(done => { resolve = done; });
   });
   render(<App />);
-  await userEvent.click(await screen.findByRole('button', { name: 'TOPs aus PDF neu extrahieren' }));
+  await userEvent.click(await screen.findByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
+  await userEvent.click(screen.getByRole('button', { name: 'TOPs aus PDF neu extrahieren' }));
   expect(reextractSessionPDF).toHaveBeenCalledWith('session-1', expect.objectContaining({ processingMode: 'fast' }));
   expect(screen.getByText('PDF-Seite 1 von 2')).toBeInTheDocument();
   expect(screen.getByRole('progressbar', { name: 'PDF-Extraktion: Fortschritt' })).not.toHaveAttribute('aria-valuenow');
@@ -345,7 +361,8 @@ it('keeps existing TOPs when PDF processing fails and shows the failure', async 
   stored.has_pdf_source = true;
   vi.mocked(reextractSessionPDF).mockRejectedValueOnce(new Error('PDF-Modell nicht erreichbar'));
   render(<App />);
-  await userEvent.click(await screen.findByRole('button', { name: 'TOPs aus PDF neu extrahieren' }));
+  await userEvent.click(await screen.findByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
+  await userEvent.click(screen.getByRole('button', { name: 'TOPs aus PDF neu extrahieren' }));
   expect(await screen.findByText('PDF-Modell nicht erreichbar')).toBeInTheDocument();
   expect(draft().tops).toEqual(['Haushalt', 'Schulbau']);
   expect(screen.queryByRole('button', { name: 'TOP-Liste übernehmen' })).not.toBeInTheDocument();
@@ -363,7 +380,8 @@ it('retains an incomplete Slow PDF as an explicitly adoptable draft with open qu
   };
   vi.mocked(reextractSessionPDF).mockResolvedValueOnce(result);
   render(<App />);
-  await userEvent.click(await screen.findByRole('button', { name: 'TOPs aus PDF neu extrahieren' }));
+  await userEvent.click(await screen.findByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
+  await userEvent.click(screen.getByRole('button', { name: 'TOPs aus PDF neu extrahieren' }));
   const apply = await screen.findByRole('button', { name: 'TOP-Entwurf übernehmen – Prüfung offen' });
   expect(draft().tops).toEqual(['Haushalt', 'Schulbau']);
   expect(screen.getByText(/Bitte Originalseite prüfen/)).toBeInTheDocument();
@@ -384,7 +402,8 @@ it('appends independently detected points while preserving existing IDs and manu
     return result;
   });
   render(<App />);
-  const button = await screen.findByRole('button', { name: 'TOP-Zuordnung neu berechnen' });
+  await userEvent.click(await screen.findByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
+  const button = screen.getByRole('button', { name: 'TOP-Zuordnung neu berechnen' });
   await userEvent.click(button);
   await waitFor(() => expect(draft().tops).toEqual(['Haushalt', 'Schulbau', 'Zusätzliche Beratung']));
   expect(draft().top_ids).toEqual(['top-a', 'top-b', 'new-top']);
@@ -395,8 +414,12 @@ it('appends independently detected points while preserving existing IDs and manu
 it('restores fixed agenda order and passes it to later reassignment', async () => {
   stored.enforce_top_order = true;
   render(<App />);
+  await screen.findByRole('heading', { name: 'Transkript prüfen' });
+  await userEvent.click(screen.getByRole('button', { name: 'Einstellungen' }));
   expect(await screen.findByRole('checkbox', { name: /Feste TOP-Reihenfolge erzwingen/ })).toBeChecked();
-  await userEvent.click(await screen.findByRole('button', { name: 'TOP-Zuordnung neu berechnen' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Einstellungen schließen' }));
+  await userEvent.click(screen.getByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
+  await userEvent.click(screen.getByRole('button', { name: 'TOP-Zuordnung neu berechnen' }));
   expect(detectAgenda).toHaveBeenCalledWith(expect.objectContaining({ enforceTopOrder: true }));
   await waitFor(() => expect(draft().agenda_proposals?.source?.enforce_top_order).toBe(true));
 });

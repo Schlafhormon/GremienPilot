@@ -354,6 +354,7 @@ describe('SpeakerNameEditor', () => {
     const renameInput = await screen.findByLabelText('Profil umbenennen');
     await user.clear(renameInput);
     await user.type(renameInput, 'Alice Umbenannt');
+    await user.click(screen.getByText('Gespeicherte Profile verwalten', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: /^profil umbenennen$/i }));
     await user.click(screen.getByRole('button', { name: /^profil archivieren$/i }));
 
@@ -390,6 +391,7 @@ describe('SpeakerNameEditor', () => {
     renderEditor();
 
     await screen.findByLabelText('Gespeichertes Profil auswählen');
+    await user.click(screen.getByText('Gespeicherte Profile verwalten', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: /embeddings nachholen/i }));
 
     await waitFor(() =>

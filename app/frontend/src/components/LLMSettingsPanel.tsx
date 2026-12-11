@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import type { SummaryStyle } from '../types';
 import SpeakerProfileManager from './SpeakerProfileManager';
 
@@ -11,6 +11,7 @@ export interface LLMSettings {
 }
 
 interface LLMSettingsPanelProps {
+  children?: ReactNode;
   isOpen: boolean;
   onClose: () => void;
   settings: LLMSettings;
@@ -69,42 +70,23 @@ export const DEFAULT_LLM_SETTINGS: LLMSettings = {
 };
 
 export default function LLMSettingsPanel({
+  children,
   isOpen,
   onClose,
   settings,
   onSettingsChange,
 }: LLMSettingsPanelProps) {
-  const panelRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDialogElement>(null);
   const protocolStyle = !settings.model || settings.model === 'gemma-4-31b';
   const customStyle = protocolStyle && settings.summaryStyle === 'gemma4-custom';
   const fixedPrompt = protocolStyle && !customStyle;
 
-  // Close on escape key
   useEffect(() => {
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    if (isOpen) {
-      document.addEventListener('keydown', handleEscape);
-      return () => document.removeEventListener('keydown', handleEscape);
-    }
-  }, [isOpen, onClose]);
-
-  // Close on click outside
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
-        onClose();
-      }
-    };
-    if (isOpen) {
-      // Delay to prevent immediate close on the same click that opened it
-      setTimeout(() => {
-        document.addEventListener('mousedown', handleClickOutside);
-      }, 0);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
-    }
-  }, [isOpen, onClose]);
+    const panel = panelRef.current;
+    if (!isOpen || !panel) return;
+    panel.showModal();
+    return () => panel.close();
+  }, [isOpen]);
 
   const handlePromptChange = (systemPrompt: string) => {
     onSettingsChange(customStyle ? { ...settings, customSummaryPrompt: systemPrompt } : { ...settings, systemPrompt });
@@ -118,20 +100,21 @@ export default function LLMSettingsPanel({
   if (!isOpen) return null;
 
   return (
-    <>
-      {/* Backdrop */}
-      <div className="fixed inset-0 bg-black/20 z-40 transition-opacity" />
-
-      {/* Panel */}
-      <div
-        ref={panelRef}
-        className="fixed right-0 top-0 h-full w-full max-w-2xl bg-white shadow-xl z-50 flex flex-col transform transition-transform duration-200 ease-out"
-        style={{ transform: isOpen ? 'translateX(0)' : 'translateX(100%)' }}
-      >
+    <dialog
+      ref={panelRef}
+      aria-labelledby="settings-heading"
+      onCancel={onClose}
+      onClick={event => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-lg border-0 bg-white p-0 text-gray-900 shadow-xl backdrop:bg-black/25"
+    >
+      <div className="flex h-full flex-col">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-200">
-          <h2 className="text-lg font-semibold text-gray-900">KI-Einstellungen</h2>
+          <h2 id="settings-heading" className="text-lg font-semibold text-gray-900">Einstellungen</h2>
           <button
+            aria-label="Einstellungen schließen"
             onClick={onClose}
             className="p-1 hover:bg-gray-100 rounded-lg transition-colors"
           >
@@ -143,16 +126,7 @@ export default function LLMSettingsPanel({
 
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          <div>
-            <label htmlFor="llm-model" className="block text-sm font-medium text-gray-700">Modellüberschreibung</label>
-            <input id="llm-model" value={settings.model}
-              onChange={(event) => onSettingsChange({ ...settings, model: event.target.value.trim() })}
-              placeholder="Serverkonfiguration verwenden"
-              className="mt-2 w-full rounded border border-gray-300 p-2 text-sm" />
-            <p className="mt-2 text-xs text-gray-500">Leer verwendet das konfigurierte Servermodell. Gespeicherte Überschreibungen gelten auch für neue Jobs.</p>
-            {settings.model && <button type="button" className="mt-2 text-sm text-blue-700"
-              onClick={() => onSettingsChange({ ...settings, model: '' })}>Servermodell verwenden</button>}
-          </div>
+          {children}
           {protocolStyle && <div>
             <label htmlFor="summary-style" className="block text-sm font-medium text-gray-700">Zusammenfassungsstil</label>
             <select id="summary-style" value={settings.summaryStyle ?? 'gemma4-lora'}
@@ -161,45 +135,50 @@ export default function LLMSettingsPanel({
               <option value="gemma4-lora">Landtags-Stil mit LoRA</option>
               <option value="gemma4-custom">Eigener Stil ohne LoRA</option>
             </select>
-            <p className="mt-2 text-xs text-gray-500">Dasselbe Gemma-Modell; Adapterstärke {customStyle ? '0' : '1'}.
-              Änderungen gelten erst für neue Generierungen. Vorhandene Texte und Prüfstände bleiben erhalten.</p>
+            <p className="mt-2 text-xs text-gray-600">Gilt für neu erstellte Protokolltexte.</p>
           </div>}
-          {/* System Prompt */}
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <label className="block text-sm font-medium text-gray-700">
-                System-Prompt
-              </label>
-              <button
-                onClick={handleResetPrompt}
-                disabled={fixedPrompt}
-                className="text-xs text-blue-600 hover:text-blue-700 flex items-center gap-1"
-              >
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-                Standard
-              </button>
+          <details className="border-t border-gray-200 pt-4" open={customStyle || Boolean(settings.model)}>
+            <summary className="cursor-pointer text-sm font-medium">Modell und Schreibanweisungen</summary>
+            <div className="mt-4 space-y-4">
+              <div>
+                <label htmlFor="llm-model" className="block text-sm font-medium text-gray-700">Modellüberschreibung</label>
+                <input id="llm-model" value={settings.model}
+                  onChange={(event) => onSettingsChange({ ...settings, model: event.target.value.trim() })}
+                  placeholder="Serverkonfiguration verwenden"
+                  className="mt-2 w-full rounded border border-gray-300 p-2 text-sm" />
+                {settings.model && <button type="button" className="mt-2 text-sm text-blue-700"
+                  onClick={() => onSettingsChange({ ...settings, model: '' })}>Servermodell verwenden</button>}
+              </div>
+              <div className="flex items-center justify-between mb-3">
+                <label htmlFor="summary-prompt" className="block text-sm font-medium text-gray-700">
+                  System-Prompt
+                </label>
+                <button
+                  onClick={handleResetPrompt}
+                  disabled={fixedPrompt}
+                  className="text-xs text-blue-600 hover:text-blue-700 flex items-center gap-1"
+                >
+                  <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                  </svg>
+                  Standard
+                </button>
+              </div>
+              <textarea
+                value={fixedPrompt ? GEMMA_SYSTEM_PROMPT : customStyle ? settings.customSummaryPrompt ?? DEFAULT_CUSTOM_SUMMARY_PROMPT : settings.systemPrompt}
+                readOnly={fixedPrompt}
+                onChange={(e) => handlePromptChange(e.target.value)}
+                id="summary-prompt"
+                rows={10}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-y"
+                placeholder="System-Prompt eingeben..."
+              />
             </div>
-            <textarea
-              value={fixedPrompt ? GEMMA_SYSTEM_PROMPT : customStyle ? settings.customSummaryPrompt ?? DEFAULT_CUSTOM_SUMMARY_PROMPT : settings.systemPrompt}
-              readOnly={fixedPrompt}
-              onChange={(e) => handlePromptChange(e.target.value)}
-              aria-label="System-Prompt"
-              rows={16}
-              className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none resize-none"
-              placeholder="System-Prompt eingeben..."
-            />
-            <p className="mt-2 text-xs text-gray-500">
-              {customStyle
-                ? 'Eigene Vorgaben für Gliederung, Umfang, Sprachton und Beschlüsse. Keine erfundenen Aussagen oder Beschlüsse. Fast erstellt einen ungeprüften Entwurf; Slow prüft ihn zweimal unabhängig gegen das Originaltranskript, ohne ihn umzuschreiben.'
-                : protocolStyle
-                ? 'Gemma 4 erzeugt den Protokolltext mit dem HPI-Adapter, ohne Absatzquellen oder automatische Kategorien. Fast übernimmt ihn ungeprüft; Slow prüft ihn zweimal unabhängig gegen das Originaltranskript. PDF-Auswertung und TOP-Zuordnung verwenden weiterhin das Basismodell.'
-                : 'Der System-Prompt definiert, wie die KI die Zusammenfassungen erstellt.'}
-            </p>
-          </div>
-
-          <SpeakerProfileManager />
+          </details>
+          <details className="border-t border-gray-200 pt-4">
+            <summary className="cursor-pointer text-sm font-medium">Gespeicherte Sprecherprofile</summary>
+            <SpeakerProfileManager />
+          </details>
         </div>
 
         {/* Footer */}
@@ -209,6 +188,6 @@ export default function LLMSettingsPanel({
           </p>
         </div>
       </div>
-    </>
+    </dialog>
   );
 }

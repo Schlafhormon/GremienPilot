@@ -76,9 +76,11 @@ Modellantworten läuft die Pipeline mit den gültigen Teilergebnissen bis zu ein
 als ungeprüft oder fehlend markiert; Fast setzt keine Prüfkennzeichen künstlich
 auf erfolgreich. Dasselbe gilt in Slow nach den dortigen zusätzlichen Prüfversuchen.
 
-Die Oberfläche zeigt „Fast – ohne automatische Inhaltsprüfung“. Erfolgreiche
-Fast-Pipelines führen direkt zum bearbeitbaren Protokoll. Quellen bleiben zugänglich;
-manuelle Änderungen entfernen nicht mehr passende Belege und bleiben als manuell
+Die Oberfläche kennzeichnet Fast-Ergebnisse als ungeprüft.
+Nach der Verarbeitung und beim Öffnen einer fertigen Sitzung beginnt der Editor
+in beiden Modi mit der Prüfung von Namen und TOP-Zuordnungen. Über „Zum Protokoll“
+ist der vorhandene Entwurf erreichbar. Die Quellen bleiben zugänglich.
+Manuelle Änderungen entfernen nicht mehr passende Belege und bleiben als manuell
 bearbeitet dokumentiert. Auch ein später auf Slow gestellter Sitzungsschalter macht
 ältere Fast-Ergebnisse nicht zu geprüften Ergebnissen. Exporte mit Fast-Zusammenfassungen
 enthalten die Kennzeichnung im Titel.

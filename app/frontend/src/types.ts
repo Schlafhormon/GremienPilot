@@ -502,6 +502,7 @@ export interface UploadStepProps {
   setAudioFile: (file: File | null) => void;
   pdfFile: File | null;
   setPdfFile: (file: File | null) => void;
+  pdfExtraction?: PdfAgendaExtractionResult | null;
   onPdfExtracted?: (result: PdfAgendaExtractionResult) => void;
   tops: string[];
   setTops: (tops: string[]) => void;
@@ -517,11 +518,13 @@ export interface UploadStepProps {
 }
 
 export interface ProcessingStepProps {
-  progress: number;
-  status: string;
   pipeline?: PipelineJob | null;
-  canCancel?: boolean;
+  startPhase?: 'preparing' | 'uploading';
+  issue?: { kind: 'start' | 'status' | 'result' | 'cancel'; message: string } | null;
+  cancelling?: boolean;
   onCancel?: () => void;
+  onRetryStatus?: () => void;
+  onReturn?: () => void;
 }
 
 export interface AssignmentStepProps {
@@ -535,7 +538,6 @@ export interface AssignmentStepProps {
   pdfCandidate?: PdfAgendaExtractionResult | null;
   onApplyPdfCandidate?: () => void;
   onNext: () => void;
-  onBack: () => void;
   tops: string[];
   setTops: (tops: string[]) => void;
   topIds?: string[];

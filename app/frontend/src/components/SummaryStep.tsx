@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback, type ChangeEvent } from 'react';
 import { exportProtocol } from '../api';
 import type { ExportFormat, ExportMetadata, StructuredSummary, SummaryStepProps, TranscriptLine } from '../types';
+import TopSelect from './TopSelect';
 import AudioPlayer from './AudioPlayer';
 import ProtocolText from './ProtocolText';
 import { useAudioSync } from '../hooks/useAudioSync';
@@ -68,6 +69,7 @@ export default function SummaryStep({
   const [acceptedSummaryWarnings, setAcceptedSummaryWarnings] = useState(false);
   const [regenerationCandidate, setRegenerationCandidate] = useState<number[] | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkSelectionOpen, setBulkSelectionOpen] = useState(false);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
   const transcriptLineRefs = useRef<Array<HTMLDivElement | null>>([]);
 
@@ -254,6 +256,7 @@ export default function SummaryStep({
   const topIdAt = (index: number) => topIds[index] ?? summaryStates[index]?.top_id ?? `top-${index}`;
   const jobActive = Boolean(summaryJob && ['pending', 'processing', 'cancelling'].includes(summaryJob.status));
   const busy = isGenerating || jobActive;
+  const showBulkSelection = bulkSelectionOpen || jobActive;
   const selection = jobActive ? summaryJob?.top_ids ?? [] : selectedIds;
   const selectedIndexes = tops.map((_, index) => index).filter(index => selection.includes(topIdAt(index)));
   const jobTopTitle = (id: string) => {
@@ -287,10 +290,6 @@ export default function SummaryStep({
       SUMMARY_SECTIONS.some((section) => structured[section.key]?.length)
   );
   const summaryIssueState = getSummaryIssueState();
-  const speakerCount = Array.from(new Set(transcript.map((line) => line.speaker))).length;
-  const assignedLineCount = hasTops
-    ? assignments.filter((assignment) => assignment !== null && assignment !== undefined).length
-    : transcript.length;
   const metadataMissing = [
     exportMetadata.committee.trim(),
     exportMetadata.date.trim(),
@@ -307,9 +306,29 @@ export default function SummaryStep({
 
   return (
     <div className="space-y-3">
+      <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 pb-3 pt-2">
+        <h2 id="editor-heading" tabIndex={-1} className="text-xl font-semibold text-gray-950">Protokoll prüfen</h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={onBack} className="rounded-lg px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100">
+            Zurück zur Transkriptprüfung
+          </button>
+          <a href="#protocol-export" className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">
+            Zum Export
+          </a>
+        </div>
+      </header>
+
+      {pipelineIncomplete && (
+        <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          Pipeline technisch unvollständig. Ergebnisse bleiben als Entwurf erhalten; Export gesperrt.
+        </p>
+      )}
+
       {!summariesAreFresh && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-yellow-200 bg-yellow-50 p-4 text-sm text-yellow-900">
-          <div>Geänderte TOPs prüfen: Zusammenfassung übernehmen, bearbeiten oder neu generieren.</div>
+          <div>{hasTops
+            ? 'Geänderte TOPs prüfen: Zusammenfassung übernehmen, bearbeiten oder neu generieren.'
+            : 'Das Transkript wurde geändert. Prüfen Sie die Zusammenfassung des gesamten Gesprächs oder erzeugen Sie sie neu.'}</div>
           {onRegenerateSummaries && regenerableIndexes.length > 1 && (
             <button
               type="button"
@@ -328,9 +347,9 @@ export default function SummaryStep({
         <div className="rounded-lg border border-blue-300 bg-blue-50 p-4 text-sm text-blue-900">
           <div className="flex items-center justify-between gap-4">
             <div className="flex-1">
-              <div className="font-medium">{jobActive ? 'Ausgewählte TOP-Zusammenfassungen werden erzeugt' : summaryJob.status === 'completed' ? 'Regenerierung abgeschlossen' : summaryJob.status === 'cancelled' ? 'Regenerierung abgebrochen' : 'Regenerierung mit Fehlern beendet'}</div>
+              <div className="font-medium">{jobActive ? (hasTops ? 'Ausgewählte TOP-Zusammenfassungen werden erzeugt' : 'Zusammenfassung des Gesprächs wird erzeugt') : summaryJob.status === 'completed' ? 'Regenerierung abgeschlossen' : summaryJob.status === 'cancelled' ? 'Regenerierung abgebrochen' : 'Regenerierung mit Fehlern beendet'}</div>
               <div className="mt-1" aria-live="polite">
-                {summaryJob.completed_tops ?? 0} von {summaryJob.total_tops} TOPs abgeschlossen
+                {hasTops && summaryJob.completed_tops != null && <span>{summaryJob.completed_tops} von {summaryJob.total_tops} TOPs abgeschlossen</span>}
                 {summaryJob.current_top_id && <div>Aktuell: {jobTopTitle(summaryJob.current_top_id)}</div>}
                 {summaryJob.execution?.state === 'retry_wait' ? <div>Vorübergehend gestört; erneuter Versuch folgt</div> : summaryJob.status === 'pending' && <div>Wartet auf Verarbeitung</div>}
                 {summaryJob.execution?.state === 'review_required' && <div>Ergebnisse benötigen fachliche Prüfung</div>}
@@ -343,9 +362,10 @@ export default function SummaryStep({
                   <div key={id} className="text-red-800">{jobTopTitle(id)}: {outcome.error}</div>
                 ))}
               </div>
-              <div role="progressbar" aria-label="Gesamtfortschritt" aria-valuemin={0} aria-valuemax={100} aria-valuenow={summaryJob.progress} className="mt-3 h-2 overflow-hidden rounded bg-blue-100">
-                <div className="h-full bg-blue-600 transition-all" style={{ width: `${summaryJob.progress}%` }} />
-              </div>
+              {jobActive && summaryJob.total_tops > 1 && summaryJob.completed_tops != null && (
+                <progress aria-label="Abgeschlossene TOPs" value={summaryJob.completed_tops} max={summaryJob.total_tops}
+                  className="mt-3 h-2 w-full accent-blue-600" />
+              )}
             </div>
             {jobActive && onCancelSummaryJob && summaryJob.status !== 'cancelling' && (
               <button type="button" onClick={() => void onCancelSummaryJob()} className="rounded border border-blue-300 px-3 py-2">
@@ -362,7 +382,7 @@ export default function SummaryStep({
             <div className="space-y-3">
               <div>
                 {summaryIssueState.hasMissingSummaries
-                  ? 'Mindestens eine Zusammenfassung fehlt. Prüfen Sie die betroffenen TOPs oder starten Sie die Aktualisierung erneut.'
+                  ? 'Eine Zusammenfassung fehlt. Sie können den Text bearbeiten oder neu generieren.'
                   : 'Mindestens eine Zusammenfassung enthält Prüfhinweise. Sie können diese Hinweise nach Prüfung akzeptieren und trotzdem exportieren.'}
               </div>
               {!summaryIssueState.hasMissingSummaries && summaryIssueState.hasReviewWarnings && (
@@ -381,29 +401,20 @@ export default function SummaryStep({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold text-gray-950">Protokoll prüfen</h2>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-          <span className={summariesAreFresh && !summaryIssueState.hasMissingSummaries ? 'text-green-700' : 'text-yellow-700'}>
-            Zusammenfassungen: {summariesAreFresh && !summaryIssueState.hasMissingSummaries ? 'Aktuell' : 'Prüfen'}
-          </span>
-          <span className={summaryIssueState.hasReviewWarnings && !acceptedSummaryWarnings ? 'text-yellow-700' : 'text-green-700'}>
-            Hinweise: {summaryIssueState.hasReviewWarnings && !acceptedSummaryWarnings ? 'Offen' : 'Erledigt'}
-          </span>
-          <span className="text-gray-600">{assignedLineCount}/{transcript.length} Zeilen zugeordnet</span>
-          <a href="#protocol-export" className="rounded border border-blue-300 px-3 py-2 text-blue-700 hover:bg-blue-50">
-            Export{metadataMissing ? ' · Sitzungsdaten ergänzen' : ''}
-          </a>
-        </div>
-      </div>
-
       {/* Main Layout */}
       <div className="review-workspace">
-        {/* TOPs Sidebar */}
-        <div className="review-pane flex flex-col bg-white rounded-lg border border-gray-200 p-3">
-          <h3 className="font-medium text-gray-900 mb-4">Tagesordnung</h3>
-          {hasTops && onRegenerateSummaries && (
-            <div className="mb-4 space-y-2 text-sm">
+        {hasTops && <div className="review-pane flex flex-col bg-white rounded-lg border border-gray-200 p-3">
+          <h3 className="mb-3 font-medium text-gray-900">Tagesordnung</h3>
+          {onRegenerateSummaries && (
+            <button type="button" aria-expanded={showBulkSelection} aria-controls="summary-bulk-actions"
+              onClick={() => setBulkSelectionOpen((open) => !open)}
+              disabled={jobActive}
+              className="mb-2 self-start rounded border border-gray-300 px-2 py-1.5 text-sm text-gray-700 hover:bg-gray-100 disabled:opacity-50">
+              Mehrere TOPs neu generieren
+            </button>
+          )}
+          {onRegenerateSummaries && (
+            <div id="summary-bulk-actions" hidden={!showBulkSelection} className="mb-3 space-y-2 text-sm">
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={busy} onClick={() => setSelectedIds(tops.map((_, i) => topIdAt(i)))} className="text-blue-700 disabled:opacity-50">Alle auswählen</button>
                 <button type="button" disabled={busy || !selectedIndexes.length} onClick={() => setSelectedIds([])} className="text-blue-700 disabled:opacity-50">Auswahl aufheben</button>
@@ -416,60 +427,57 @@ export default function SummaryStep({
               </button>
             </div>
           )}
-          <div className="review-scroll space-y-2" tabIndex={0} role="region" aria-label="Tagesordnung">
-            {!hasTops ? (
-              <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-3 text-sm text-gray-600">
-                Keine TOPs vorhanden.
-              </div>
-            ) : tops.map((top, index) => {
+          {!showBulkSelection && <TopSelect tops={tops} selected={selectedTop} onChange={setSelectedTop} />}
+          <div className={`review-scroll space-y-2 ${showBulkSelection ? '' : 'hidden lg:block'}`} tabIndex={0} role="region" aria-label="Tagesordnung">
+            {tops.map((top, index) => {
               const isSelected = selectedTop === index;
               const hasSummary = summaries[index] && summaries[index].trim();
               const state = summaryStates[index]?.status;
               return (
                 <div key={topIdAt(index)} className="flex items-center gap-2">
-                  {onRegenerateSummaries && <input type="checkbox" aria-label={`${top} auswählen`}
+                  {onRegenerateSummaries && showBulkSelection && <input type="checkbox" aria-label={`${top} auswählen`}
                     disabled={busy} checked={jobActive ? Boolean(summaryJob?.top_ids.includes(topIdAt(index))) : selectedIds.includes(topIdAt(index))}
                     onChange={(event) => setSelectedIds(current => event.target.checked ? [...current, topIdAt(index)] : current.filter(id => id !== topIdAt(index)))} />}
-                <button
-                  onClick={() => setSelectedTop(index)}
-                  aria-current={isSelected ? 'true' : undefined}
-                  className={`min-w-0 w-full text-left px-3 py-3 rounded-lg border-2 transition-all ${
-                    isSelected
-                      ? 'bg-blue-50 border-blue-300 text-blue-700'
-                      : 'border-transparent hover:bg-gray-50'
-                  }`}
-                >
-                  <div className="flex items-start gap-2">
-                    <div
-                      className={`w-3 h-3 rounded-full mt-1 ${
-                        state === 'review_required'
-                          ? 'bg-yellow-500'
-                          : state === 'failed' || state === 'missing'
-                            ? 'bg-red-500'
-                            : state === 'queued' || state === 'running'
-                              ? 'bg-blue-500'
-                              : hasSummary ? 'bg-green-500' : 'bg-gray-300'
-                      }`}
-                    />
-                    <div className="flex-1 min-w-0">
+                  <button
+                    onClick={() => setSelectedTop(index)}
+                    aria-current={isSelected ? 'true' : undefined}
+                    className={`min-w-0 w-full text-left px-3 py-3 rounded-lg border-2 transition-all ${
+                      isSelected
+                        ? 'bg-blue-50 border-blue-300 text-blue-700'
+                        : 'border-transparent hover:bg-gray-50'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
                       <div
-                        className="font-medium text-sm break-words"
-                        title={top || 'Unbenannter Tagesordnungspunkt'}
-                      >
-                        {top || 'Unbenannter Tagesordnungspunkt'}
+                        className={`w-3 h-3 rounded-full mt-1 ${
+                          state === 'review_required'
+                            ? 'bg-yellow-500'
+                            : state === 'failed' || state === 'missing'
+                              ? 'bg-red-500'
+                              : state === 'queued' || state === 'running'
+                                ? 'bg-blue-500'
+                                : hasSummary ? 'bg-green-500' : 'bg-gray-300'
+                        }`}
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div
+                          className="font-medium text-sm break-words"
+                          title={top || 'Unbenannter Tagesordnungspunkt'}
+                        >
+                          {top || 'Unbenannter Tagesordnungspunkt'}
+                        </div>
+                        {jobActive && summaryJob?.top_ids.includes(topIdAt(index)) && <div className="text-xs text-blue-700">Im laufenden Auftrag</div>}
                       </div>
-                      {jobActive && summaryJob?.top_ids.includes(topIdAt(index)) && <div className="text-xs text-blue-700">Im laufenden Auftrag</div>}
                     </div>
-                  </div>
-                </button>
+                  </button>
                 </div>
               );
             })}
           </div>
-        </div>
+        </div>}
 
         {/* Summary Content */}
-        <div className="summary-panes review-pane grid gap-3 lg:grid-rows-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className={`summary-panes review-pane grid gap-3 lg:grid-rows-[minmax(0,3fr)_minmax(0,2fr)] ${hasTops ? '' : 'lg:col-span-2'}`}>
           {/* Summary Box */}
           <div className="review-pane bg-white rounded-lg border border-gray-200 flex flex-col">
             <div className="shrink-0 rounded-t-lg px-4 py-3 border-b border-gray-200 bg-gray-50 flex flex-wrap items-center justify-between gap-2">
@@ -545,7 +553,7 @@ export default function SummaryStep({
             </div>
             {selectedSummaryState?.status === 'review_required' && (
               <div className="border-b border-yellow-200 bg-yellow-50 px-4 py-3 text-sm text-yellow-900">
-                TOP geändert. Zusammenfassung prüfen, bearbeiten oder neu generieren.
+                {hasTops ? 'TOP geändert.' : 'Transkript geändert.'} Zusammenfassung prüfen, bearbeiten oder neu generieren.
                 {selectedSummaryState.change_reasons?.length ? (
                   <ul className="mt-2 list-disc pl-5">
                     {selectedSummaryState.change_reasons.map((reason) => (
@@ -663,13 +671,13 @@ export default function SummaryStep({
                     </div>
                   ) : (
                     <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
-                      Für diesen TOP liegt keine Zusammenfassung vor.
+                      {hasTops ? 'Für diesen TOP liegt keine Zusammenfassung vor.' : 'Für das Gespräch liegt keine Zusammenfassung vor.'}
                     </div>
                   )}
                 </div>
               ) : (
                 <div className="flex items-center justify-center h-full text-gray-400">
-                  Keine Zusammenfassung vorhanden. Klicken Sie auf "Neu generieren".
+                  Keine Zusammenfassung vorhanden. Sie können einen Text eingeben oder generieren.
                 </div>
               )}
             </div>
@@ -737,7 +745,7 @@ export default function SummaryStep({
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="regeneration-title">
           <div className="max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
             <h3 id="regeneration-title" className="text-lg font-semibold text-gray-950">
-              {regenerationCandidate.length === 1 ? 'TOP-Zusammenfassung wirklich neu generieren?' : `${regenerationCandidate.length} TOP-Zusammenfassungen wirklich neu generieren?`}
+              {!hasTops ? 'Zusammenfassung des Gesprächs neu generieren?' : regenerationCandidate.length === 1 ? 'TOP-Zusammenfassung wirklich neu generieren?' : `${regenerationCandidate.length} TOP-Zusammenfassungen wirklich neu generieren?`}
             </h3>
             <p className="mt-3 text-sm text-gray-700">
               Ausgewählt: {hasTops ? regenerationCandidate.map(index => tops[index]).join(', ') : 'Gesamtes Gespräch'}.
@@ -769,16 +777,10 @@ export default function SummaryStep({
       )}
 
       {/* Export Section */}
-      {pipelineIncomplete && <p role="alert" className="text-red-800">Pipeline technisch unvollständig. Ergebnisse bleiben als Entwurf erhalten; Export gesperrt.</p>}
-      <div id="protocol-export" tabIndex={-1} className="scroll-mt-4 bg-white rounded-lg border border-gray-200 p-4">
+      <section id="protocol-export" aria-labelledby="protocol-export-title" tabIndex={-1} className="scroll-mt-32 rounded-lg border border-gray-200 bg-white p-4 sm:scroll-mt-24">
         <div className="space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <h3 className="font-medium text-gray-900">Export</h3>
-              <p className="mt-1 text-xs text-gray-400">
-                {speakerCount} Sprecher erkannt · {hasTops ? `${tops.length} TOPs` : 'Gesamtes Gespräch'}
-              </p>
-            </div>
+            <h3 id="protocol-export-title" className="font-medium text-gray-900">Protokoll exportieren</h3>
             <div className="flex flex-wrap gap-2">
               {(['docx', 'pdf', 'txt'] as ExportFormat[]).map((format) => (
                 <button
@@ -803,119 +805,114 @@ export default function SummaryStep({
             </div>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-2">
-            <label className="text-sm font-medium text-gray-700">
-              Gremium
-              <input
-                value={exportMetadata.committee}
-                onChange={(event) => updateExportMetadata({ committee: event.target.value })}
-                className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                placeholder="z. B. Hauptausschuss"
-              />
-            </label>
-            <label className="text-sm font-medium text-gray-700">
-              Datum
-              <input
-                type="date"
-                value={exportMetadata.date}
-                onChange={(event) => updateExportMetadata({ date: event.target.value })}
-                className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-            </label>
-            <label className="text-sm font-medium text-gray-700">
-              Ort
-              <input
-                value={exportMetadata.location}
-                onChange={(event) => updateExportMetadata({ location: event.target.value })}
-                className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                placeholder="z. B. Rathaus, Sitzungssaal"
-              />
-            </label>
-            <label className="text-sm font-medium text-gray-700">
-              Sitzungstitel
-              <input
-                value={exportMetadata.title}
-                onChange={(event) => updateExportMetadata({ title: event.target.value })}
-                className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                placeholder="Sitzungsprotokoll"
-              />
-            </label>
-            <label className="text-sm font-medium text-gray-700 md:col-span-2">
-              Teilnehmer
-              <textarea
-                value={exportMetadata.participants.join('\n')}
-                onChange={(event) =>
-                  updateExportMetadata({
-                    participants: event.target.value
-                      .split(/\n|;/)
-                      .map((participant) => participant.trim())
-                      .filter(Boolean),
-                  })
-                }
-                className="mt-1 h-20 w-full resize-none rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                placeholder="Eine Person pro Zeile"
-              />
-            </label>
-          </div>
+          <details className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2">
+            <summary className="cursor-pointer text-sm font-medium text-gray-700">
+              Sitzungsdaten und Exportoptionen
+              {metadataMissing && <span className="ml-2 font-normal text-gray-600">· Daten ergänzen</span>}
+            </summary>
+            <div className="mt-4 grid gap-3 md:grid-cols-2">
+              <label className="text-sm font-medium text-gray-700">
+                Gremium
+                <input
+                  value={exportMetadata.committee}
+                  onChange={(event) => updateExportMetadata({ committee: event.target.value })}
+                  className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="z. B. Hauptausschuss"
+                />
+              </label>
+              <label className="text-sm font-medium text-gray-700">
+                Datum
+                <input
+                  type="date"
+                  value={exportMetadata.date}
+                  onChange={(event) => updateExportMetadata({ date: event.target.value })}
+                  className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </label>
+              <label className="text-sm font-medium text-gray-700">
+                Ort
+                <input
+                  value={exportMetadata.location}
+                  onChange={(event) => updateExportMetadata({ location: event.target.value })}
+                  className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="z. B. Rathaus, Sitzungssaal"
+                />
+              </label>
+              <label className="text-sm font-medium text-gray-700">
+                Sitzungstitel
+                <input
+                  value={exportMetadata.title}
+                  onChange={(event) => updateExportMetadata({ title: event.target.value })}
+                  className="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="Sitzungsprotokoll"
+                />
+              </label>
+              <label className="text-sm font-medium text-gray-700 md:col-span-2">
+                Teilnehmer
+                <textarea
+                  value={exportMetadata.participants.join('\n')}
+                  onChange={(event) =>
+                    updateExportMetadata({
+                      participants: event.target.value
+                        .split(/\n|;/)
+                        .map((participant) => participant.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  className="mt-1 h-20 w-full resize-none rounded-md border border-gray-300 px-3 py-2 font-normal text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  placeholder="Eine Person pro Zeile"
+                />
+              </label>
+            </div>
 
-          <div className="flex flex-wrap gap-4 text-sm text-gray-700">
-            <label className="inline-flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={exportMetadata.includeSpeakerList}
-                onChange={(event) => updateExportMetadata({ includeSpeakerList: event.target.checked })}
-                className="h-4 w-4 rounded border-gray-300"
-              />
-              Sprecherliste
-            </label>
-            <label className="inline-flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={exportMetadata.includeTranscript}
-                onChange={(event) => updateExportMetadata({ includeTranscript: event.target.checked })}
-                className="h-4 w-4 rounded border-gray-300"
-              />
-              Transkript anfügen
-            </label>
-            <label className="inline-flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={exportMetadata.groupTranscriptByTop}
-                onChange={(event) => updateExportMetadata({ groupTranscriptByTop: event.target.checked })}
-                disabled={!exportMetadata.includeTranscript}
-                className="h-4 w-4 rounded border-gray-300 disabled:opacity-50"
-              />
-              TOP-Unterteilung
-            </label>
-            <label className="inline-flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={exportMetadata.includeGenerationNote}
-                onChange={(event) => updateExportMetadata({ includeGenerationNote: event.target.checked })}
-                className="h-4 w-4 rounded border-gray-300"
-              />
-              Generierungshinweis
-            </label>
-          </div>
+            <div className="mt-4 flex flex-wrap gap-4 text-sm text-gray-700">
+              <label className="inline-flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={exportMetadata.includeSpeakerList}
+                  onChange={(event) => updateExportMetadata({ includeSpeakerList: event.target.checked })}
+                  className="h-4 w-4 rounded border-gray-300"
+                />
+                Sprecherliste
+              </label>
+              <label className="inline-flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={exportMetadata.includeTranscript}
+                  onChange={(event) => updateExportMetadata({ includeTranscript: event.target.checked })}
+                  className="h-4 w-4 rounded border-gray-300"
+                />
+                Transkript anfügen
+              </label>
+              <label className="inline-flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={exportMetadata.groupTranscriptByTop}
+                  onChange={(event) => updateExportMetadata({ groupTranscriptByTop: event.target.checked })}
+                  disabled={!exportMetadata.includeTranscript}
+                  className="h-4 w-4 rounded border-gray-300 disabled:opacity-50"
+                />
+                TOP-Unterteilung
+              </label>
+              <label className="inline-flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={exportMetadata.includeGenerationNote}
+                  onChange={(event) => updateExportMetadata({ includeGenerationNote: event.target.checked })}
+                  className="h-4 w-4 rounded border-gray-300"
+                />
+                Generierungshinweis
+              </label>
+            </div>
+          </details>
 
           {exportError && (
-            <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+            <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
               {exportError}
             </div>
           )}
         </div>
-      </div>
-
-      {/* Actions */}
-      <div className="flex justify-start">
-        <button
-          onClick={onBack}
-          className="px-6 py-3 rounded-lg font-medium text-gray-600 hover:bg-gray-100 transition-colors flex items-center gap-2"
-        >
-          <span>←</span>
-          Zurück zur Zuordnung
-        </button>
-      </div>
+      </section>
     </div>
   );
 }

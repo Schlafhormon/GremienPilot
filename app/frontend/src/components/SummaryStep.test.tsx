@@ -78,6 +78,9 @@ describe('SummaryStep', () => {
     const user = userEvent.setup();
     const regenerate = vi.fn().mockResolvedValue(undefined);
     renderSummaryStep({ onRegenerateSummaries: regenerate });
+    const bulkSelection = screen.getByRole('button', { name: 'Mehrere TOPs neu generieren' });
+    expect(bulkSelection).toHaveAttribute('aria-expanded', 'false');
+    await user.click(bulkSelection);
     expect(screen.getByRole('button', { name: 'Auswahl neu generieren (0)' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Alle auswählen' }));
     expect(screen.getByRole('checkbox', { name: 'Begruessung auswählen' })).toBeChecked();
@@ -147,7 +150,9 @@ describe('SummaryStep', () => {
     });
     expect(screen.getByText('3 von 7 TOPs abgeschlossen')).toBeInTheDocument();
     expect(screen.getByText('Aktuell: Haushalt')).toBeInTheDocument();
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '42');
+    const progress = screen.getByRole('progressbar', { name: 'Abgeschlossene TOPs' });
+    expect(progress).toHaveAttribute('value', '3');
+    expect(progress).toHaveAttribute('max', '7');
     expect(screen.getByRole('checkbox', { name: 'Haushalt auswählen' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Begruessung auswählen' })).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Alle auswählen' })).toBeDisabled();
@@ -219,10 +224,22 @@ describe('SummaryStep', () => {
     expect(content).toContain('SITZUNGSPROTOKOLL');
   });
 
+  it('shows the full conversation and export controls without a TOP sidebar', () => {
+    renderSummaryStep({ tops: [], assignments: [null, null] });
+
+    expect(screen.getByRole('heading', { name: 'Gesamtes Gespräch' })).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'Tagesordnung' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Zum Export' })).toHaveAttribute('href', '#protocol-export');
+    expect(screen.getByRole('button', { name: 'DOCX' })).toBeEnabled();
+  });
+
   it('updates export metadata from the form', async () => {
     const setExportMetadata = vi.fn();
     renderSummaryStep({ setExportMetadata });
 
+    const options = screen.getByText(/Sitzungsdaten und Exportoptionen/, { selector: 'summary' });
+    expect(options.closest('details')).not.toHaveAttribute('open');
+    await userEvent.click(options);
     fireEvent.change(screen.getByLabelText(/gremium/i), {
       target: { value: 'Finanzausschuss' },
     });
@@ -237,6 +254,7 @@ describe('SummaryStep', () => {
     const setExportMetadata = vi.fn();
     renderSummaryStep({ setExportMetadata });
 
+    await user.click(screen.getByText(/Sitzungsdaten und Exportoptionen/, { selector: 'summary' }));
     const groupingCheckbox = screen.getByRole('checkbox', { name: /TOP-Unterteilung/i });
     expect(groupingCheckbox).toBeDisabled();
 

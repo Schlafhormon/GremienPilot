@@ -5,6 +5,7 @@ import type {
   TranscriptLine,
   TopColor,
 } from '../types';
+import TopSelect from './TopSelect';
 import AudioPlayer from './AudioPlayer';
 import ModelJobStatus from './ModelJobStatus';
 import PdfSources from './PdfSources';
@@ -35,7 +36,6 @@ const MAX_ASSIGNMENT_HISTORY = 20;
 
 export default function AssignmentStep({
   onNext,
-  onBack,
   tops,
   setTops,
   topIds = [],
@@ -572,9 +572,8 @@ export default function AssignmentStep({
 
   const assignedCount = assignments.filter((a) => a !== null).length;
   const totalCount = transcript.length;
-  const unassignedCount = Math.max(0, totalCount - assignedCount);
   const hasTops = tops.length > 0;
-  const canProceed = hasTops ? assignedCount > 0 : true;
+  const canProceed = hasSummaries || !hasTops || assignedCount > 0;
   const selectedSegmentBounds =
     selectedLineIndex !== null ? getCurrentSegmentBounds(selectedLineIndex) : null;
   const detectedUnassignedCount = agendaDetection
@@ -590,18 +589,18 @@ export default function AssignmentStep({
   const safeSuggestionCount =
     agendaDetection?.segments.filter((segment) => !segment.uncertain && isReviewedSegment(segment))
       .length ?? 0;
-  const speakerIds = Array.from(new Set(transcript.map((line) => line.speaker).filter(Boolean)));
-  const openSpeakerCount = speakerIds.filter((speakerId) => {
-    const displayName = speakerNames[speakerId]?.trim();
-    return !displayName || displayName.toLowerCase() === speakerId.toLowerCase();
-  }).length;
   const uncertainSegmentCount =
     agendaDetection?.segments.filter((segment) => segment.uncertain).length ?? 0;
-  const topReviewStatus = !hasTops
-    ? 'Nicht erforderlich'
-    : !agendaDetection || agendaDetectionStale || agendaDetection.uncertain_count > 0 || uncertainSegmentCount > 0 || unassignedCount > 0
-      ? 'Prüfen'
-      : 'Bereit';
+  const nextLabel = hasSummaries ? 'Zum Protokoll' : 'Zum Protokollentwurf';
+
+  const showPdfStatus = isExtractingPdf || pdfExtractionError || (pdfJob && !['completed', 'cancelled', 'superseded'].includes(pdfJob.state));
+  const showAgendaStatus = isDetectingAgenda || agendaDetectionError || (agendaJob && !['completed', 'cancelled', 'superseded'].includes(agendaJob.state));
+  const pdfStatus = (
+    <ModelJobStatus title="PDF-Extraktion" job={pdfJob} busy={isExtractingPdf} error={pdfExtractionError} onCancel={onCancelPdf} />
+  );
+  const agendaStatus = (
+    <ModelJobStatus title="TOP-Zuordnung" job={agendaJob} busy={isDetectingAgenda} error={agendaDetectionError} onCancel={onCancelAgenda} />
+  );
 
   const getDetectionSegmentForLine = (lineIndex: number) =>
     !agendaDetectionStale ? agendaDetection?.segments.find(
@@ -610,39 +609,60 @@ export default function AssignmentStep({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-xl font-semibold text-gray-950">Transkript zuordnen</h2>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
-          <a href="#speaker-review" className="rounded px-2 py-2 text-blue-700 hover:bg-blue-50">
-            Sprecher prüfen · {openSpeakerCount > 0 ? `${openSpeakerCount} offen` : `${speakerIds.length} benannt`}
-          </a>
-          <a href="#agenda-review" className="rounded px-2 py-2 text-blue-700 hover:bg-blue-50">
-            TOP-Vorschläge · {topReviewStatus}{uncertainSegmentCount > 0 ? ` · ${uncertainSegmentCount} unsicher` : ''}
-          </a>
-          <span className="text-gray-600">{hasSummaries ? 'Entwurf vorbereitet' : 'Entwurf nach Prüfung'}</span>
+      <header className="sticky top-0 z-10 flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 bg-gray-50 pb-3 pt-2">
+        <div>
+          <h2 id="editor-heading" tabIndex={-1} className="text-xl font-semibold text-gray-950">Transkript prüfen</h2>
+          <p className="mt-1 text-sm text-gray-600">
+            {hasTops ? `${assignedCount} von ${totalCount} Zeilen zugeordnet` : 'Das Protokoll umfasst das gesamte Gespräch.'}
+          </p>
         </div>
-      </div>
-      <section aria-label="TOP-Verarbeitung" className="grid gap-4 md:grid-cols-2">
-        <div className="rounded-lg border border-gray-200 bg-white p-4">
-          <h3 className="font-medium">1. Tagesordnung aus der Einladung</h3>
-          <p className="my-2 text-sm text-gray-600">Die gespeicherte PDF-Einladung erneut auswerten. Die neue TOP-Liste wird zunächst zur Übernahme angezeigt.</p>
-          <button type="button" onClick={onExtractPdf}
-            disabled={!onExtractPdf || !canExtractPdf || isExtractingPdf || isDetectingAgenda}
-            className="rounded-lg border px-4 py-2 disabled:text-gray-400">TOPs aus PDF neu extrahieren</button>
-          {!canExtractPdf && <p className="mt-2 text-sm text-gray-500">Keine gespeicherte PDF-Einladung verfügbar.</p>}
-          <ModelJobStatus title="PDF-Extraktion" job={pdfJob} busy={isExtractingPdf} error={pdfExtractionError} onCancel={onCancelPdf} />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onNext}
+            disabled={!canProceed}
+            aria-describedby={canProceed ? undefined : 'assignment-next-hint'}
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-500"
+          >
+            {nextLabel}
+          </button>
         </div>
-        <div className="rounded-lg border border-gray-200 bg-white p-4">
-          <h3 className="font-medium">2. Transkript den TOPs zuordnen</h3>
-          <p className="my-2 text-sm text-gray-600">Mit der aktuellen TOP-Liste neue Zuordnungsvorschläge berechnen. Manuelle Zuordnungen bleiben bis zur Übernahme erhalten.</p>
-          {onDetectAgenda && <button type="button" onClick={() => onDetectAgenda(true)}
-            disabled={isDetectingAgenda || isExtractingPdf || !transcript.length}
-            className="rounded-lg border px-4 py-2 disabled:text-gray-400">TOP-Zuordnung neu berechnen</button>}
-          <ModelJobStatus title="TOP-Zuordnung" job={agendaJob} busy={isDetectingAgenda} error={agendaDetectionError} onCancel={onCancelAgenda} />
-          {!isDetectingAgenda && !agendaDetectionError && agendaJob && ['completed', 'review_required'].includes(agendaJob.state) &&
-            <p className="mt-2 text-sm text-gray-600">Neue Vorschläge stehen unter „Automatisch erkannte Segmente“ zur Übernahme bereit.</p>}
+        {!canProceed && (
+          <p id="assignment-next-hint" className="w-full text-sm text-gray-600">
+            Wählen Sie einen TOP und ordnen Sie mindestens eine Transkriptzeile zu.
+          </p>
+        )}
+      </header>
+
+      {transcript.length > 0 && (
+        <section aria-label="Sprecherprüfung">
+          <SpeakerNameEditor
+            transcript={transcript}
+            setTranscript={setTranscript}
+            speakerNames={speakerNames}
+            setSpeakerNames={setSpeakerNames}
+            sessionId={sessionId}
+            rememberSpeakers={rememberSpeakers}
+            audioUrl={audioUrl}
+            initiallyExpanded={false}
+          />
+        </section>
+      )}
+
+      {agendaDetectionStale && <p role="status" className="rounded border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900">Vorschläge sind veraltet oder ohne überprüfbaren Quellenstand. Übernahme gesperrt. Bisherige Unsicherheiten und Zeilenangaben beziehen sich auf den alten Stand.</p>}
+      {agendaDetection?.warnings?.map((warning) => (
+        <p key={warning} role="status" className="rounded border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900">{warning}</p>
+      ))}
+      {(hasTops || agendaDetection) && <a href="#agenda-review" className="inline-flex rounded px-2 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50">
+        TOP-Vorschläge prüfen{uncertainSegmentCount > 0 ? ` · ${uncertainSegmentCount} unsicher` : ''}
+      </a>}
+
+      {(showPdfStatus || showAgendaStatus) && (
+        <div className="grid gap-3 md:grid-cols-2">
+          {showPdfStatus && pdfStatus}
+          {showAgendaStatus && agendaStatus}
         </div>
-      </section>
+      )}
       {pdfCandidate && <section aria-label="Neue PDF-Tagesordnung" className="rounded-lg border border-blue-200 bg-white p-4">
         <h3 className="font-medium">Neue PDF-Tagesordnung: {pdfCandidate.tops.length} TOPs</h3>
         {pdfCandidate.processing_complete === false && <p role="status" className="my-2 text-amber-900">
@@ -656,78 +676,63 @@ export default function AssignmentStep({
         <button type="button" onClick={onApplyPdfCandidate} disabled={isDetectingAgenda || isExtractingPdf || !onApplyPdfCandidate}
           className="mt-3 rounded-lg bg-blue-600 px-4 py-2 text-white disabled:opacity-50">{pdfCandidate.processing_complete === false ? 'TOP-Entwurf übernehmen – Prüfung offen' : 'TOP-Liste übernehmen'}</button>
       </section>}
-      {agendaDetectionStale && <p className="rounded border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900">Vorschläge veraltet oder ohne überprüfbaren Quellenstand. Übernehmen gesperrt; bitte erneut berechnen. Bisherige Unsicherheiten bleiben sichtbar, Zeilenangaben beziehen sich auf den alten Stand.</p>}
+      {!hasTops && (
+        <button type="button" onClick={addTop} className="rounded border border-gray-300 bg-white px-3 py-2 text-sm text-gray-700 hover:bg-gray-100">
+          TOP hinzufügen
+        </button>
+      )}
 
-      {/* Progress */}
-      <div className="rounded-lg border border-gray-200 bg-white p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-gray-600">
-          <span>
-            {assignedCount} von {totalCount} Zeilen zugeordnet
-          </span>
-          {hasTops && unassignedCount > 0 && (
-            <span className="rounded-full bg-yellow-100 px-3 py-1 text-xs font-medium text-yellow-800">
-              {unassignedCount} Zeilen ohne TOP
-            </span>
-          )}
-          <div className="h-2 w-full overflow-hidden rounded-full bg-gray-200 sm:w-64">
-            <div
-              className="h-full bg-blue-500 transition-all"
-              style={{ width: `${totalCount ? (assignedCount / totalCount) * 100 : 0}%` }}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Main Layout */}
-      <div id="assignment-workspace" tabIndex={-1} className="review-workspace scroll-mt-4">
-        {/* TOPs Sidebar */}
-        <div className="review-pane flex flex-col bg-white rounded-lg border border-gray-200 p-3">
+      <div className="review-workspace">
+        {hasTops && <div className="review-pane flex flex-col bg-white rounded-lg border border-gray-200 p-3">
           <h3 className="font-medium text-gray-900 mb-4">Tagesordnung</h3>
-          <div className="mb-4 space-y-2 border border-gray-200 rounded-lg p-3 bg-gray-50">
-            <label className="block text-xs font-medium text-gray-600" htmlFor="selected-top-title">
-              Ausgewählter TOP
-            </label>
-            <input
-              id="selected-top-title"
-              type="text"
-              value={topTitleDraft}
-              onChange={(event) => setTopTitleDraft(event.target.value)}
-              className="w-full px-3 py-2 text-sm border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={renameSelectedTop}
-                disabled={!topTitleDraft.trim()}
-                className="px-2 py-2 text-sm bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
-              >
-                TOP umbenennen
-              </button>
-              <button
-                type="button"
-                onClick={addTop}
-                className="px-2 py-2 text-sm bg-white border border-gray-300 rounded hover:bg-gray-100"
-              >
-                TOP hinzufügen
-              </button>
-              <button
-                type="button"
-                onClick={deleteSelectedTop}
-                disabled={tops.length === 0}
-                className="px-2 py-2 text-sm bg-white border border-gray-300 rounded hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
-              >
-                TOP löschen
-              </button>
-              <button
-                type="button"
-                onClick={mergeSelectedTopWithPrevious}
-                disabled={selectedTop <= 0}
-                className="px-2 py-2 text-sm bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
-              >
-                TOP zusammenlegen
-              </button>
+          <details className="mb-2 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm">
+            <summary className="cursor-pointer font-medium text-gray-700">TOPs bearbeiten</summary>
+            <div className="mt-2 space-y-2">
+              <label className="block text-xs font-medium text-gray-600" htmlFor="selected-top-title">
+                Ausgewählter TOP
+              </label>
+              <input
+                id="selected-top-title"
+                type="text"
+                value={topTitleDraft}
+                onChange={(event) => setTopTitleDraft(event.target.value)}
+                className="w-full px-3 py-2 text-sm border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={renameSelectedTop}
+                  disabled={!topTitleDraft.trim()}
+                  className="px-2 py-2 text-sm bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+                >
+                  TOP umbenennen
+                </button>
+                <button
+                  type="button"
+                  onClick={addTop}
+                  className="px-2 py-2 text-sm bg-white border border-gray-300 rounded hover:bg-gray-100"
+                >
+                  TOP hinzufügen
+                </button>
+                <button
+                  type="button"
+                  onClick={deleteSelectedTop}
+                  disabled={tops.length === 0}
+                  className="px-2 py-2 text-sm bg-white border border-gray-300 rounded hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
+                >
+                  TOP löschen
+                </button>
+                <button
+                  type="button"
+                  onClick={mergeSelectedTopWithPrevious}
+                  disabled={selectedTop <= 0}
+                  className="px-2 py-2 text-sm bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+                >
+                  TOP zusammenlegen
+                </button>
+              </div>
             </div>
-          </div>
+          </details>
           <div className="review-scroll space-y-2" tabIndex={0} role="region" aria-label="Tagesordnung">
             <details className="mb-3 text-sm text-gray-700">
               <summary className="cursor-pointer font-medium">Hilfe zur Zuordnung</summary>
@@ -737,11 +742,8 @@ export default function AssignmentStep({
                 <p>Automatische Vorschläge anhand des Transkripts prüfen: Auch innerhalb eines Segments können Themenwechsel vorkommen. Die Sammelübernahme setzt abgeschlossene Modellprüfungen voraus.</p>
               </div>
             </details>
-            {tops.length === 0 ? (
-              <div className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-3 text-sm text-gray-600">
-                Keine TOPs angelegt. Das gesamte Gespräch wird zusammengefasst.
-              </div>
-            ) : tops.map((top, index) => {
+            <TopSelect tops={tops} selected={selectedTop} onChange={setSelectedTop} />
+            {tops.map((top, index) => {
               const color = getColor(index);
               const isSelected = selectedTop === index;
               return (
@@ -749,7 +751,7 @@ export default function AssignmentStep({
                   key={index}
                   onClick={() => setSelectedTop(index)}
                   aria-current={isSelected ? 'true' : undefined}
-                  className={`w-full text-left px-3 py-3 rounded-lg border-2 transition-all ${
+                  className={`hidden w-full text-left px-3 py-3 rounded-lg border-2 transition-all lg:block ${
                     isSelected
                       ? `${color.bg} ${color.border} ${color.text}`
                       : 'border-transparent hover:bg-gray-50'
@@ -773,93 +775,104 @@ export default function AssignmentStep({
               );
             })}
           </div>
-        </div>
+        </div>}
 
         {/* Transcript */}
-        <div className="review-pane bg-white rounded-lg border border-gray-200 flex flex-col">
-          <div className="shrink-0 bg-gray-50 border-b border-gray-200 p-3 flex flex-wrap items-center gap-2 text-sm">
-            <span className="mr-1 font-medium text-gray-900">Korrektur</span>
-            <button
-              type="button"
-              onClick={undoLastAssignmentChange}
-              disabled={assignmentHistory.length === 0}
-              title="Letzte TOP-Zuordnungsänderung rückgängig machen (Strg+Z)"
-              className="px-3 py-1.5 bg-amber-100 border border-amber-300 text-amber-900 rounded hover:bg-amber-200 disabled:opacity-50 disabled:bg-white disabled:text-gray-400 disabled:border-gray-300"
-            >
-              Rückgängig{assignmentHistory.length > 0 ? ` (${assignmentHistory.length})` : ''}
-            </button>
-            <span className="w-px h-6 bg-gray-300 mx-1" />
-            <span className="text-gray-700">
-              {selectedLineIndex === null
-                ? 'Keine Zeile ausgewählt'
-                : `Zeile ${selectedLineIndex + 1} ausgewählt${
-                    selectedSegmentBounds
-                      ? ` · Segment ${selectedSegmentBounds.start + 1}-${selectedSegmentBounds.end + 1}`
-                      : ''
-                  }`}
-            </span>
-            <button
-              type="button"
-              onClick={assignCurrentSegmentToSelectedTop}
-              disabled={selectedLineIndex === null || !hasTops}
-              className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
-            >
-              Segment zuordnen
-            </button>
-            <button
-              type="button"
-              onClick={splitCurrentSegmentAtSelectedLine}
-              disabled={selectedLineIndex === null || !hasTops}
-              className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
-            >
-              Grenze ab hier setzen
-            </button>
-            <button
-              type="button"
-              onClick={mergeCurrentSegmentWithPrevious}
-              disabled={selectedLineIndex === null || selectedSegmentBounds?.start === 0}
-              className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
-            >
-              Mit vorherigem Segment mergen
-            </button>
-            <button
-              type="button"
-              onClick={mergeCurrentSegmentWithNext}
-              disabled={
-                selectedLineIndex === null ||
-                !selectedSegmentBounds ||
-                selectedSegmentBounds.end >= assignments.length - 1
-              }
-              className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
-            >
-              Mit nächstem Segment mergen
-            </button>
-            <span className="w-px h-6 bg-gray-300 mx-1" />
-            <button
-              type="button"
-              onClick={mergeLineWithPrevious}
-              disabled={selectedLineIndex === null || selectedLineIndex <= 0}
-              className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
-            >
-              Zeile mit vorheriger verbinden
-            </button>
-            <button
-              type="button"
-              onClick={mergeLineWithNext}
-              disabled={selectedLineIndex === null || selectedLineIndex >= transcript.length - 1}
-              className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
-            >
-              Zeile mit nächster verbinden
-            </button>
-            <button
-              type="button"
-              onClick={mergeConsecutiveSameSpeakerLines}
-              disabled={transcript.length <= 1}
-              className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
-            >
-              Gleiche Sprecher zusammenführen
-            </button>
+        <div className={`review-pane flex flex-col rounded-lg border border-gray-200 bg-white ${hasTops ? '' : 'lg:col-span-2'}`}>
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-4 py-2">
+            <h3 className="font-medium text-gray-900">Transkript</h3>
+            {hasTops && (
+              <button
+                type="button"
+                onClick={undoLastAssignmentChange}
+                disabled={assignmentHistory.length === 0}
+                title="Letzte TOP-Zuordnungsänderung rückgängig machen (Strg+Z)"
+                className="px-3 py-1.5 bg-amber-100 border border-amber-300 text-amber-900 rounded hover:bg-amber-200 disabled:opacity-50 disabled:bg-white disabled:text-gray-400 disabled:border-gray-300"
+              >
+                Rückgängig{assignmentHistory.length > 0 ? ` (${assignmentHistory.length})` : ''}
+              </button>
+            )}
           </div>
+          <details className="shrink-0 border-b border-gray-200 bg-gray-50 px-4 py-2 text-sm">
+            <summary className="cursor-pointer font-medium text-gray-700">{hasTops ? 'Zeilen und Segmente bearbeiten' : 'Zeilen zusammenführen'}</summary>
+            <div className="mt-2 space-y-2">
+              <span className="text-gray-700">
+                {selectedLineIndex === null
+                  ? 'Keine Zeile ausgewählt'
+                  : `Zeile ${selectedLineIndex + 1} ausgewählt${
+                      hasTops && selectedSegmentBounds
+                        ? ` · Segment ${selectedSegmentBounds.start + 1}-${selectedSegmentBounds.end + 1}`
+                        : ''
+                    }`}
+              </span>
+              {hasTops && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={assignCurrentSegmentToSelectedTop}
+                    disabled={selectedLineIndex === null}
+                    className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+                  >
+                    Segment zuordnen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={splitCurrentSegmentAtSelectedLine}
+                    disabled={selectedLineIndex === null}
+                    className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+                  >
+                    Grenze ab hier setzen
+                  </button>
+                  <button
+                    type="button"
+                    onClick={mergeCurrentSegmentWithPrevious}
+                    disabled={selectedLineIndex === null || selectedSegmentBounds?.start === 0}
+                    className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+                  >
+                    Mit vorherigem Segment verbinden
+                  </button>
+                  <button
+                    type="button"
+                    onClick={mergeCurrentSegmentWithNext}
+                    disabled={
+                      selectedLineIndex === null ||
+                      !selectedSegmentBounds ||
+                      selectedSegmentBounds.end >= assignments.length - 1
+                    }
+                    className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+                  >
+                    Mit nächstem Segment verbinden
+                  </button>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={mergeLineWithPrevious}
+                  disabled={selectedLineIndex === null || selectedLineIndex <= 0}
+                  className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+                >
+                  Zeile mit vorheriger verbinden
+                </button>
+                <button
+                  type="button"
+                  onClick={mergeLineWithNext}
+                  disabled={selectedLineIndex === null || selectedLineIndex >= transcript.length - 1}
+                  className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+                >
+                  Zeile mit nächster verbinden
+                </button>
+                <button
+                  type="button"
+                  onClick={mergeConsecutiveSameSpeakerLines}
+                  disabled={transcript.length <= 1}
+                  className="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-100 disabled:opacity-50"
+                >
+                  Gleiche Sprecher zusammenführen
+                </button>
+              </div>
+            </div>
+          </details>
 
           {/* Audio Player */}
           {audioUrl && (
@@ -872,9 +885,6 @@ export default function AssignmentStep({
             </div>
           )}
 
-          <div className="px-4 py-3 border-b border-gray-200 bg-gray-50">
-            <h3 className="font-medium text-gray-900">Transkript</h3>
-          </div>
           <div ref={transcriptContainerRef} className="review-scroll flex-1 p-2" tabIndex={0} role="region" aria-label="Transkript">
             {transcript.map((line, index) => {
               const assignedTo = assignments[index] ?? null;
@@ -931,9 +941,9 @@ export default function AssignmentStep({
                     <>
                       <button
                         type="button"
-                        aria-label={`Zeile ${index + 1} zuordnen`}
+                        aria-label={`Zeile ${index + 1} ${hasTops ? 'zuordnen' : 'auswählen'}`}
                         id={`assignment-original-${index}`}
-                        aria-pressed={assignedTo !== null && assignedTo === selectedTop}
+                        aria-pressed={hasTops ? assignedTo !== null && assignedTo === selectedTop : undefined}
                         onClick={(event) => {
                           event.stopPropagation();
                           handleLineClick(index, event);
@@ -975,51 +985,37 @@ export default function AssignmentStep({
         </div>
       </div>
 
-      {/* Actions */}
-      <div className="flex flex-wrap justify-between gap-2">
-        <button
-          onClick={onBack}
-          className="px-6 py-3 rounded-lg font-medium text-gray-600 hover:bg-gray-100 transition-colors flex items-center gap-2"
-        >
-          <span>←</span>
-          Zurück
-        </button>
-        <button
-          onClick={onNext}
-          disabled={!canProceed}
-          className={`px-6 py-3 rounded-lg font-medium transition-colors flex items-center gap-2 ${
-            canProceed
-              ? 'bg-blue-600 text-white hover:bg-blue-700'
-              : 'bg-gray-200 text-gray-400 cursor-not-allowed'
-          }`}
-        >
-          Zum Protokollentwurf
-          <span>→</span>
-        </button>
-      </div>
+      {(onExtractPdf || onDetectAgenda || pdfJob || agendaJob) && (
+        <details className="rounded-lg border border-gray-200 bg-white px-4 py-3">
+          <summary className="cursor-pointer font-medium text-gray-700">Tagesordnung und Vorschläge neu berechnen</summary>
+          <section aria-label="TOP-Verarbeitung" className="mt-3 grid gap-4 md:grid-cols-2">
+            <div className="rounded-lg border border-gray-200 bg-white p-4">
+              <h3 className="font-medium">Tagesordnung aus der Einladung</h3>
+              <p className="my-2 text-sm text-gray-600">Prüfen Sie die extrahierte Liste vor der Übernahme.</p>
+              <button type="button" onClick={onExtractPdf}
+                disabled={!onExtractPdf || !canExtractPdf || isExtractingPdf || isDetectingAgenda}
+                className="rounded-lg border px-4 py-2 disabled:text-gray-400">TOPs aus PDF neu extrahieren</button>
+              {!canExtractPdf && <p className="mt-2 text-sm text-gray-500">Keine gespeicherte PDF-Einladung verfügbar.</p>}
+              {!showPdfStatus && pdfJob && pdfStatus}
+            </div>
+            <div className="rounded-lg border border-gray-200 bg-white p-4">
+              <h3 className="font-medium">Zuordnungsvorschläge</h3>
+              <p className="my-2 text-sm text-gray-600">Ihre Zuordnungen bleiben bis zur Übernahme der neuen Vorschläge erhalten.</p>
+              {onDetectAgenda && <button type="button" onClick={() => onDetectAgenda(true)}
+                disabled={isDetectingAgenda || isExtractingPdf || !transcript.length}
+                className="rounded-lg border px-4 py-2 disabled:text-gray-400">TOP-Zuordnung neu berechnen</button>}
+              {!showAgendaStatus && agendaJob && agendaStatus}
+              {!isDetectingAgenda && !agendaDetectionError && agendaJob && ['completed', 'review_required'].includes(agendaJob.state) &&
+                <p className="mt-2 text-sm text-gray-600">Neue Vorschläge stehen unter „TOP-Vorschläge“ zur Übernahme bereit.</p>}
+            </div>
+          </section>
+        </details>
+      )}
 
-      <div className="flex justify-end">
-        <a href="#assignment-workspace" className="rounded px-3 py-2 text-sm text-blue-700 hover:bg-blue-50">Zur Transkriptzuordnung ↑</a>
-      </div>
-
-      {/* Speaker Name Editor */}
-      <div id="speaker-review" tabIndex={-1} role="region" aria-label="Sprecherprüfung" className="scroll-mt-4">
-        <SpeakerNameEditor
-          transcript={transcript}
-          setTranscript={setTranscript}
-          speakerNames={speakerNames}
-          setSpeakerNames={setSpeakerNames}
-          sessionId={sessionId}
-          rememberSpeakers={rememberSpeakers}
-          audioUrl={audioUrl}
-        />
-      </div>
-
-      {/* Agenda Detection */}
-      <div id="agenda-review" tabIndex={-1} className="scroll-mt-4 bg-white border border-gray-200 rounded-lg p-4">
+      {(hasTops || agendaDetection) && <section id="agenda-review" aria-label="TOP-Vorschläge" tabIndex={-1} className="scroll-mt-32 rounded-lg border border-gray-200 bg-white p-4 sm:scroll-mt-24">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
           <div>
-            <h3 className="font-medium text-gray-900">Automatisch erkannte Segmente</h3>
+            <h3 className="font-medium text-gray-900">TOP-Vorschläge</h3>
             <p className="text-sm text-gray-600">
               Übernehmen ersetzt die Zuordnungen im gewählten Bereich.
             </p>
@@ -1044,20 +1040,29 @@ export default function AssignmentStep({
           </div>
         </div>
 
-        {agendaDetection?.warnings?.map((warning) => (
-          <p key={warning} role="status" className="text-amber-700">{warning}</p>
-        ))}
         {agendaDetection?.llm?.chunks && (
-          <p className="text-sm text-gray-600">
-            {(agendaDetection.llm.processing_complete ?? agendaDetection.llm.status === 'success') ? 'Technisch vollständig verarbeitet' : 'Technische Verarbeitung prüfen'}
-            {' · '}{agendaDetection.llm.attempted_calls} neue Modellaufrufe
-            {' · '}{agendaDetection.llm.chunks.filter((c) => c.status === 'cached').length} Cache-Treffer.
-            {' '}{agendaDetection.llm.processing_mode === 'fast' ? 'Fast – ohne automatische Inhaltsprüfung. Ungenauere Ergebnisse möglich.' : agendaDetection.llm.review_complete ? 'Unabhängige Modellprüfung abgeschlossen; dies ist kein Nachweis fachlicher Richtigkeit.' : 'Unabhängige Modellprüfung offen. Die fachliche Zuordnung bleibt prüfpflichtig.'}
+          <details className="mb-3 rounded border p-3 text-sm">
+            <summary className="cursor-pointer font-medium">
+              {(agendaDetection.llm.processing_complete ?? agendaDetection.llm.status === 'success') ? 'Technisch vollständig verarbeitet' : 'Technische Verarbeitung prüfen'}
+            </summary>
+            <p className="mt-2 text-gray-600">
+              {agendaDetection.llm.attempted_calls} neue Modellaufrufe
+              {' · '}{agendaDetection.llm.chunks.filter((c) => c.status === 'cached').length} Cache-Treffer.
+              {' · Strategie: '}{agendaDetection.strategy}
+            </p>
+          </details>
+        )}
+        {agendaDetection?.llm && (
+          <p className="mb-3 text-sm text-gray-600">
+            {agendaDetection.llm.processing_mode === 'fast'
+              ? 'Fast: Ohne automatische Inhaltsprüfung. Ungenauere Zuordnungen möglich.'
+              : agendaDetection.llm.review_complete ? 'Unabhängige Modellprüfung abgeschlossen. Bitte prüfen Sie die fachliche Zuordnung.'
+                : 'Unabhängige Modellprüfung offen. Bitte prüfen Sie die fachliche Zuordnung.'}
           </p>
         )}
         {!agendaDetectionStale && Boolean(agendaDetection?.llm?.reconstructions?.length) && (
           <details className="mb-3 rounded border p-3 text-sm">
-            <summary>Rekonstruierter Sitzungsverlauf</summary>
+            <summary className="cursor-pointer">Rekonstruierter Sitzungsverlauf</summary>
             {agendaDetection?.llm?.reconstructions?.map((pass, index) => (
               <p key={index} className="mt-2 whitespace-pre-wrap"><strong>{index === 0 ? 'Erste Auswertung: ' : 'Unabhängige Prüfung: '}</strong>{pass.narrative}</p>
             ))}
@@ -1065,7 +1070,7 @@ export default function AssignmentStep({
         )}
         {!agendaDetectionStale && Boolean(agendaDetection?.llm?.agenda_states?.length) && (
           <details className="mb-3 rounded border p-3 text-sm">
-            <summary>Modellgestützter TOP-Status</summary>
+            <summary className="cursor-pointer">Modellgestützter TOP-Status</summary>
             <ul>{agendaDetection?.llm?.agenda_states?.map(state => (
               <li key={state.top_id} className="mt-2">
                 <strong>{agendaDetection.llm?.provenance?.identities?.find(top => top.top_id === state.top_id)?.title ?? state.top_id}</strong>
@@ -1078,7 +1083,7 @@ export default function AssignmentStep({
         )}
         {!agendaDetectionStale && Boolean(agendaDetection?.llm?.line_results?.length) && (
           <details className="mb-3 rounded border p-3 text-sm">
-            <summary>Zuordnungs- und Prüfstatus aller Transkriptzeilen</summary>
+            <summary className="cursor-pointer">Zuordnungs- und Prüfstatus aller Transkriptzeilen</summary>
             <ul>{agendaDetection?.llm?.line_results?.map(line => (
               <li key={line.line_id} className="mt-2">
                 Zeile {line.index + 1}: {line.status === 'not_processed' ? 'Technisch nicht verarbeitet' : line.status === 'unassigned' ? 'Fachlich begründet unzugeordnet' : line.top_ids.length > 1 ? 'Gemeinsame Beratung' : 'Zugeordnet'}
@@ -1108,7 +1113,7 @@ export default function AssignmentStep({
         )}
         {!agendaDetectionStale && Boolean(agendaDetection?.llm?.gaps?.length) && (
           <details className="mb-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm">
-            <summary>Gründe für unzugeordnete Zeilen</summary>
+            <summary className="cursor-pointer">Gründe für unzugeordnete Zeilen</summary>
             <ul className="mt-2 space-y-1">
               {agendaDetection?.llm?.gaps?.map((gap) => (
                 <li key={`${gap.start_index}-${gap.end_index}`}>
@@ -1122,7 +1127,7 @@ export default function AssignmentStep({
         {agendaDetection ? (
           <div className="space-y-2">
             <div className="text-xs text-gray-500">
-              {agendaDetection.segments.length} Segmente, {agendaDetection.uncertain_count} unsicher · Strategie: {agendaDetection.strategy}
+              {agendaDetection.segments.length} Segmente, {agendaDetection.uncertain_count} unsicher
             </div>
             {!agendaDetectionStale && (detectedUnassignedCount > 0 || undetectedTops.length > 0) && (
               <div role="status" className="rounded border border-yellow-300 bg-yellow-50 p-3 text-sm text-yellow-900">
@@ -1130,7 +1135,7 @@ export default function AssignmentStep({
                 {undetectedTops.length > 0 && <p>Ohne Segmentnachweis: {undetectedTops.join(', ')}. Das belegt keine Absetzung.</p>}
               </div>
             )}
-            <div className="grid gap-2 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
               {agendaDetection.segments.map((segment) => {
                 const color = getColor(segment.top_index);
                 return (
@@ -1180,13 +1185,11 @@ export default function AssignmentStep({
             </div>
           </div>
         ) : (
-          <div className="text-sm text-gray-600">
-            Keine überprüfbaren automatischen Vorschläge verfügbar. Unsicherheiten sind unbekannt.
-            Berechnen Sie die Erkennung erneut oder prüfen Sie die Zuordnung manuell.
-          </div>
+          <p className="text-sm text-gray-600">
+            Keine überprüfbaren Vorschläge verfügbar. Unsicherheiten sind unbekannt. Prüfen Sie die Zuordnung manuell oder berechnen Sie neue Vorschläge.
+          </p>
         )}
-      </div>
-
+      </section>}
     </div>
   );
 }

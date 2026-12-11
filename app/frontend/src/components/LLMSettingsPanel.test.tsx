@@ -15,7 +15,7 @@ describe('LLMSettingsPanel', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows speaker profile management below the system prompt', async () => {
+  it('opens saved speaker profiles in settings', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValueOnce(
@@ -43,6 +43,7 @@ describe('LLMSettingsPanel', () => {
     );
 
     expect(screen.getByLabelText('System-Prompt')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Gespeicherte Sprecherprofile'));
     expect(await screen.findByText('Profilverwaltung')).toBeInTheDocument();
     expect(screen.getByText('Herr Rudolf')).toBeInTheDocument();
   });
@@ -51,6 +52,7 @@ describe('LLMSettingsPanel', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse([])));
     render(<LLMSettingsPanel isOpen onClose={vi.fn()}
       settings={{...DEFAULT_LLM_SETTINGS, systemPrompt: 'Alter Prompt'}} onSettingsChange={vi.fn()} />);
+    fireEvent.click(screen.getByText('Modell und Schreibanweisungen'));
     const prompt = screen.getByLabelText('System-Prompt');
     expect(prompt).toHaveValue(GEMMA_SYSTEM_PROMPT);
     expect(prompt).toHaveAttribute('readonly');

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App';
 import { DEFAULT_SYSTEM_PROMPT } from './components/LLMSettingsPanel';
 import {
+  cancelPipeline,
   checkBackendHealth,
   extractAgendaDataFromPDF,
   getPipelineResult,
@@ -135,12 +136,57 @@ async function uploadAndStart(user = userEvent.setup()) {
   const { container } = render(<App />);
   const input = container.querySelector<HTMLInputElement>('input[type="file"][accept="audio/*"]');
   await user.upload(input!, new File(['audio'], 'meeting.mp3', { type: 'audio/mpeg' }));
-  await user.click(screen.getByRole('checkbox', { name: /TOPs automatisch aus PDF erkennen und direkt verarbeiten/i }));
   await user.click(screen.getByRole('button', { name: /automatisch verarbeiten/i }));
   return { container };
 }
 
 describe('App pipeline flow', () => {
+  it('only shows the queue once the backend has accepted the upload', async () => {
+    let finishPreparation!: () => void;
+    let finishUpload!: () => void;
+    vi.mocked(saveSession).mockImplementationOnce(() => new Promise(resolve => {
+      finishPreparation = () => resolve(pipelineResult().session);
+    }));
+    vi.mocked(startPipeline).mockImplementationOnce(() => new Promise(resolve => {
+      finishUpload = () => resolve(startedPipeline);
+    }));
+    vi.mocked(pollPipeline).mockImplementationOnce(() => new Promise(() => {}));
+
+    await uploadAndStart();
+    expect(await screen.findByRole('heading', { name: 'Sitzung wird vorbereitet' })).toBeVisible();
+    expect(startPipeline).not.toHaveBeenCalled();
+    await act(async () => { finishPreparation(); });
+    expect(await screen.findByRole('heading', { name: 'Dateien werden hochgeladen' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Abbrechen' })).not.toBeInTheDocument();
+    await act(async () => { finishUpload(); });
+    expect(await screen.findByRole('heading', { name: 'Verarbeitung wartet' })).toBeVisible();
+    expect(screen.getByText(/Die Dateien sind hochgeladen/)).toBeVisible();
+    expect(screen.queryByText(/\d+\s*%/)).not.toBeInTheDocument();
+  });
+
+  it('keeps the confirmed cancellation visible and ignores a late poll result', async () => {
+    const user = userEvent.setup();
+    let finishPoll!: () => void;
+    let finishCancel!: () => void;
+    vi.mocked(pollPipeline).mockImplementationOnce(() => new Promise(resolve => {
+      finishPoll = () => resolve(completedPipeline);
+    }));
+    vi.mocked(cancelPipeline).mockImplementationOnce(() => new Promise(resolve => {
+      finishCancel = () => resolve({ ...startedPipeline, status: 'cancelled' });
+    }));
+
+    await uploadAndStart(user);
+    await user.click(await screen.findByRole('button', { name: 'Abbrechen' }));
+    expect(await screen.findByRole('heading', { name: 'Verarbeitung wird abgebrochen' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Abbrechen' })).toBeDisabled();
+    await act(async () => { finishCancel(); });
+    expect(await screen.findByRole('heading', { name: 'Verarbeitung abgebrochen' })).toBeVisible();
+    await act(async () => { finishPoll(); });
+    expect(getPipelineResult).not.toHaveBeenCalled();
+    expect(localStorage.getItem('active-pipeline-id')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Zur Sitzung' })).toBeVisible();
+  });
+
   it('offers a separate result after a revision conflict without applying it to the edited session', async () => {
     const user = userEvent.setup();
     const conflict = { ...completedPipeline, retained_result_available: true };
@@ -168,13 +214,14 @@ describe('App pipeline flow', () => {
     expect(await screen.findByRole('button', { name: 'Ergebnis als eigene Sitzung öffnen' })).toBeInTheDocument();
   });
 
-  it('persists Fast, locks it during processing and opens the unreviewed result directly', async () => {
+  it('persists Fast, locks it during processing and opens the result for review', async () => {
     const user = userEvent.setup();
     let finish!: (job: PipelineJob) => void;
     vi.mocked(pollPipeline).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     vi.mocked(getPipelineResult).mockResolvedValue(pipelineResult({ processing_mode: 'fast', enforce_top_order: true }, completedPipeline,
       ['Fast – ohne automatische Inhaltsprüfung.']));
     const { container } = render(<App />);
+    await user.click(screen.getByText('Verarbeitungseinstellungen'));
     expect(screen.getByRole('checkbox', { name: /Feste TOP-Reihenfolge erzwingen/ })).not.toBeChecked();
     await user.click(screen.getByRole('checkbox', { name: /Feste TOP-Reihenfolge erzwingen/ }));
     expect(screen.getByRole('switch', { name: 'Slow-Modus' })).toBeChecked();
@@ -182,14 +229,14 @@ describe('App pipeline flow', () => {
     expect(screen.getByRole('switch', { name: 'Slow-Modus' })).not.toBeChecked();
     await user.upload(container.querySelector<HTMLInputElement>('input[accept="audio/*"]')!,
       new File(['audio'], 'meeting.mp3', { type: 'audio/mpeg' }));
-    await user.click(screen.getByRole('checkbox', { name: /TOPs automatisch aus PDF erkennen und direkt verarbeiten/i }));
     await user.click(screen.getByRole('button', { name: /automatisch verarbeiten/i }));
     await waitFor(() => expect(startPipeline).toHaveBeenCalledWith(expect.any(File), expect.objectContaining({ processingMode: 'fast', enforceTopOrder: true })));
     expect(saveSession).toHaveBeenCalledWith(expect.objectContaining({ processing_mode: 'fast', enforce_top_order: true }));
+    await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
     expect(screen.getByRole('switch', { name: 'Slow-Modus' })).toBeDisabled();
     expect(screen.getByRole('checkbox', { name: /Feste TOP-Reihenfolge erzwingen/ })).toBeDisabled();
     await act(async () => { finish(completedPipeline); });
-    await waitFor(() => expect(screen.getByRole('button', { name: /text \(\.txt\)/i })).toBeInTheDocument());
+    await screen.findByRole('heading', { name: 'Transkript prüfen' });
     expect(screen.getByRole('switch', { name: 'Slow-Modus' })).not.toBeChecked();
   });
 
@@ -199,8 +246,9 @@ describe('App pipeline flow', () => {
       processing_mode: 'fast', processing_complete: true, review_status: 'skipped', review_required: true,
       document: { job_id: 'fast-pdf', sha256: 'hash', page_count: 1 } });
     const { container } = render(<App />);
+    await user.click(screen.getByText('Verarbeitungseinstellungen'));
     await user.click(screen.getByRole('switch', { name: 'Slow-Modus' }));
-    await user.click(screen.getByRole('checkbox', { name: /TOPs automatisch aus PDF erkennen und direkt verarbeiten/i }));
+    await user.selectOptions(screen.getByLabelText('Tagesordnungserkennung'), 'immediate');
     await user.upload(container.querySelector<HTMLInputElement>('input[accept=".pdf,application/pdf"]')!,
       new File(['pdf'], 'invitation.pdf', { type: 'application/pdf' }));
     await waitFor(() => expect(screen.getByText(/1 TOP erfolgreich extrahiert/)).toBeInTheDocument());
@@ -218,9 +266,13 @@ describe('App pipeline flow', () => {
     window.history.replaceState(null, '', '/sessions/session-1');
     vi.mocked(loadSession).mockResolvedValue(pipelineResult({ processing_mode: 'fast', enforce_top_order: true }).session);
     render(<App />);
+    await screen.findByRole('heading', { name: 'Transkript prüfen' });
+    await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Slow-Modus' })).not.toBeChecked());
     expect(screen.getByRole('checkbox', { name: /Feste TOP-Reihenfolge erzwingen/ })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Einstellungen schließen' }));
     await user.click(screen.getByRole('button', { name: /neue sitzung/i }));
+    await user.click(await screen.findByText('Verarbeitungseinstellungen'));
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Slow-Modus' })).toBeChecked());
     expect(screen.getByRole('checkbox', { name: /Feste TOP-Reihenfolge erzwingen/ })).not.toBeChecked();
   });
@@ -324,12 +376,12 @@ describe('App pipeline flow', () => {
     await uploadAndStart();
     await waitFor(() => expect(finish).toBeDefined());
     const submitted = { ...vi.mocked(startPipeline).mock.calls[0]![1] };
-    await user.click(screen.getByRole('button', { name: 'KI-Einstellungen' }));
+    await user.click(screen.getByRole('button', { name: 'Einstellungen' }));
     fireEvent.change(screen.getByLabelText('Zusammenfassungsstil'), { target: { value: 'gemma4-custom' } });
     fireEvent.change(screen.getByLabelText('System-Prompt'), { target: { value: 'NEXT_JOB_STYLE' } });
-    fireEvent.keyDown(document, { key: 'Escape' });
+    await user.click(screen.getByRole('button', { name: 'Einstellungen schließen' }));
     await act(async () => { finish(completedPipeline); });
-    await screen.findByText('Der Haushalt wurde serverseitig zusammengefasst.');
+    await screen.findByRole('heading', { name: 'Transkript prüfen' });
     expect(vi.mocked(startPipeline).mock.calls[0]![1]).toEqual(submitted);
     expect(submitted.summaryStyle).toBe('gemma4-lora');
     expect(JSON.parse(localStorage.getItem('llm-settings')!)).toMatchObject({
@@ -344,6 +396,7 @@ describe('App pipeline flow', () => {
     vi.mocked(saveSession).mockImplementation(async payload => ({ ...payload, session_id: 'session-1', revision: payload.revision ?? 1 }));
     window.history.replaceState(null, '', '/sessions/session-1');
     render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
     await screen.findByText(original.summaries[0]!);
     await user.click(screen.getByRole('button', { name: 'Neu generieren' }));
     await user.click(screen.getByRole('button', { name: /verbindlich starten/i }));
@@ -409,9 +462,8 @@ describe('App pipeline flow', () => {
       metadata: {},
     });
 
-    await user.click(screen.getByRole('checkbox', {
-      name: /TOPs automatisch aus PDF erkennen und direkt verarbeiten/i,
-    }));
+    await user.click(screen.getByText('Verarbeitungseinstellungen'));
+    await user.selectOptions(screen.getByLabelText('Tagesordnungserkennung'), 'immediate');
     await user.upload(audioInput!, new File(['audio'], 'meeting.mp3', { type: 'audio/mpeg' }));
     await user.upload(pdfInput!, pdf);
     await screen.findByDisplayValue('Eröffnung');
@@ -430,18 +482,19 @@ describe('App pipeline flow', () => {
     });
   });
 
-  it('polls status and opens the protocol step for safe results', async () => {
+  it('polls status and opens the review step for completed results', async () => {
     await uploadAndStart();
 
     await waitFor(() => {
       expect(pollPipeline).toHaveBeenCalledWith('pipeline-1', expect.any(Function));
     });
-    expect(await screen.findByText('Der Haushalt wurde serverseitig zusammengefasst.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Transkript prüfen' })).toBeInTheDocument();
   });
 
   it('loads the completed result into app state without regenerating summaries', async () => {
     await uploadAndStart();
 
+    await userEvent.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
     expect(await screen.findByText('Der Haushalt wurde serverseitig zusammengefasst.')).toBeInTheDocument();
     expect(startSummaryJob).not.toHaveBeenCalled();
   });
@@ -459,6 +512,7 @@ describe('App pipeline flow', () => {
     vi.mocked(saveSession).mockImplementation(async payload => ({ ...payload, session_id: 'session-1', revision: (payload.revision ?? 0) + 1 }));
     window.history.replaceState(null, '', '/sessions/session-1');
     render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
     await screen.findByText(/Unveränderter Entwurf\./);
     await user.click(screen.getByTitle('Bearbeiten'));
     const edited = text + '\n\nManuelle Ergänzung.';
@@ -496,6 +550,7 @@ describe('App pipeline flow', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     window.history.replaceState(null, '', '/sessions/session-1');
     render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
     await screen.findByText(original.summaries[0]!);
     await user.click(screen.getByRole('button', { name: 'Neu generieren' }));
     await user.click(screen.getByRole('button', { name: /verbindlich starten/i }));
@@ -534,13 +589,16 @@ describe('App pipeline flow', () => {
     vi.mocked(loadSession).mockResolvedValue(original);
     window.history.replaceState(null, '', '/sessions/session-1');
     render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
     await screen.findByText('Alt Haushalt');
+    await user.click(screen.getByRole('button', { name: 'Mehrere TOPs neu generieren' }));
     await user.click(screen.getByRole('checkbox', { name: 'Haushalt auswählen' }));
     await user.click(screen.getByRole('checkbox', { name: 'Schulbau auswählen' }));
     await user.click(screen.getByRole('button', { name: 'Auswahl neu generieren (2)' }));
     await user.click(screen.getByRole('button', { name: /verbindlich starten/i }));
     await waitFor(() => expect(report).toBeDefined());
     expect(startSummaryJob).toHaveBeenCalledWith('session-1', expect.objectContaining({ topIds: ['top-1', 'top-2'] }));
+    await user.click(screen.getByText('Sitzungsdaten und Exportoptionen'));
     fireEvent.change(screen.getByLabelText('Gremium'), { target: { value: 'Manuelles Gremium' } });
     await user.click(screen.getByRole('button', { name: /Schulbau/ }));
     await user.click(screen.getByTitle('Bearbeiten'));
@@ -597,7 +655,7 @@ describe('App pipeline flow', () => {
     await uploadAndStart();
 
     expect(await screen.findByText(/1 Segmente, 0 unsicher/i)).toBeInTheDocument();
-    expect(screen.getByText(/Strategie: known_agenda_heuristic/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Explizite TOP-Nennung/).length).toBeGreaterThan(0);
   });
 
   it('hides direct protocol when agenda detection is uncertain', async () => {
@@ -648,8 +706,8 @@ describe('App pipeline flow', () => {
 
     await uploadAndStart();
 
-    expect(await screen.findByText(/Sprecher umbenennen und Profile prüfen/i)).toBeInTheDocument();
-    expect(screen.getByText(/Keine TOPs angelegt/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Sprecher benennen/i)).toBeInTheDocument();
+    expect(screen.getByText(/Das Protokoll umfasst das gesamte Gespräch/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /direkt zum protokoll/i })).not.toBeInTheDocument();
   });
 
@@ -668,6 +726,7 @@ describe('App pipeline flow', () => {
 
     expect(screen.getByRole('button', { name: /^zum protokoll/i })).toBeInTheDocument();
 
+    await user.click(screen.getByText('TOPs bearbeiten'));
     const topInput = screen.getByLabelText(/ausgewählter top/i);
     await user.clear(topInput);
     await user.type(topInput, 'Neuer Haushalt');
@@ -704,7 +763,7 @@ describe('App pipeline flow', () => {
 
     await uploadAndStart(user);
 
-    expect(await screen.findByText(/Sprecher umbenennen und Profile prüfen/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Sprecher benennen/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /^zum protokoll/i }));
 
     expect(await screen.findByText('Leere Antwort des LLM')).toBeInTheDocument();
@@ -717,7 +776,7 @@ describe('App pipeline flow', () => {
     await uploadAndStart();
 
     expect(await screen.findByText('Pipeline nicht erreichbar')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /erneut versuchen/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Zurück zum Upload' })).toBeInTheDocument();
   });
 
   it('keeps the review step when automatic generation has uncertain assignments', async () => {
@@ -738,7 +797,7 @@ describe('App pipeline flow', () => {
 
     await uploadAndStart();
 
-    expect(await screen.findByText('Automatisch erkannte Segmente')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'TOP-Vorschläge' })).toBeInTheDocument();
     expect(screen.getByText('1 von 2 Zeilen zugeordnet')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /direkt zum protokoll/i })).not.toBeInTheDocument();
   });
@@ -762,7 +821,7 @@ describe('App pipeline flow', () => {
       expect(getPipelineStatus).toHaveBeenCalledWith('pipeline-1');
       expect(pollPipeline).toHaveBeenCalledWith('pipeline-1', expect.any(Function));
     });
-    expect(await screen.findByText('Der Haushalt wurde serverseitig zusammengefasst.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Transkript prüfen' })).toBeInTheDocument();
   });
 
   it.each(['completed', 'failed'] as const)('does not autosave a blank draft while restoring a %s pipeline', async status => {
@@ -791,7 +850,7 @@ describe('App pipeline flow', () => {
     expect(localStorage.getItem('active-session-draft')).toBeNull();
 
     await act(async () => { finish(); });
-    expect(await screen.findByText('Der Haushalt wurde serverseitig zusammengefasst.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Transkript prüfen' })).toBeInTheDocument();
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 700)); });
     for (const [payload] of vi.mocked(saveSession).mock.calls) {
       expect(payload).toMatchObject({ revision: 6, tops: ['Haushalt'], assignments: [0],
@@ -820,7 +879,7 @@ describe('App pipeline flow', () => {
       expect(loadSession).toHaveBeenCalledWith('session-1');
     });
     expect(localStorage.getItem('active-pipeline-id')).toBeNull();
-    expect(await screen.findByText('Der Haushalt wurde serverseitig zusammengefasst.')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Transkript prüfen' })).toBeInTheDocument();
   });
 
   it('opens the shared session history from the root-page button', async () => {
@@ -841,10 +900,50 @@ describe('App pipeline flow', () => {
     await waitFor(() => {
       expect(loadSession).toHaveBeenCalledWith('session-1');
     });
-    expect(
-      await screen.findByText('Der Haushalt wurde serverseitig zusammengefasst.')
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Transkript prüfen' })).toBeInTheDocument();
   });
+  it('restores a large session by ID when the local draft exceeds the browser quota', async () => {
+    window.history.replaceState(null, '', '/sessions/session-1');
+    localStorage.setItem('active-session-draft', JSON.stringify({ session_id: 'older-session' }));
+    const storeItem = Storage.prototype.setItem;
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+      if (key === 'active-session-draft') throw new DOMException('Storage full', 'QuotaExceededError');
+      storeItem.call(this, key, value);
+    });
+    try {
+      const first = render(<App />);
+      await screen.findByRole('heading', { name: 'Transkript prüfen' });
+      expect(localStorage.getItem('active-session-id')).toBe('session-1');
+      expect(localStorage.getItem('active-session-draft')).toBeNull();
+      first.unmount();
+      window.history.replaceState(null, '', '/');
+      render(<App />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Letzte Sitzung fortsetzen' }));
+      expect(await screen.findByRole('heading', { name: 'Transkript prüfen' })).toBeVisible();
+      expect(loadSession).toHaveBeenLastCalledWith('session-1');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps opening a completed review read-only and saves the last edit before leaving', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState(null, '', '/sessions/session-1');
+    vi.mocked(saveSession).mockImplementation(async payload => ({ ...payload, session_id: 'session-1', revision: (payload.revision ?? 0) + 1 }));
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Transkript prüfen' });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(saveSession).not.toHaveBeenCalled();
+    await user.click(screen.getByText('TOPs bearbeiten'));
+    fireEvent.change(screen.getByLabelText('Ausgewählter TOP'), { target: { value: 'Haushaltsplan' } });
+    await user.click(screen.getByRole('button', { name: 'TOP umbenennen' }));
+    await user.click(screen.getByRole('button', { name: 'Verlauf' }));
+    expect(await screen.findByRole('heading', { name: 'Sitzungsverlauf' })).toBeVisible();
+    expect(saveSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      tops: ['Haushaltsplan'], assignments: [0], transcript: pipelineResult().session.transcript,
+    }));
+  });
+
   it('labels a completed pipeline with LLM failure as technically incomplete', async () => {
     const result = pipelineResult({ assignments: [null], summaries: {} });
     result.agenda_detection!.llm = {

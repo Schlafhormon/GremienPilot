@@ -23,7 +23,7 @@ const defaultProps: UploadStepProps = {
   setRememberSpeakers: vi.fn(),
   skipAgendaDetection: false,
   setSkipAgendaDetection: vi.fn(),
-  autoDetectTopsFromPdf: false,
+  autoDetectTopsFromPdf: true,
   setAutoDetectTopsFromPdf: vi.fn(),
   exportMetadata: {
     committee: '',
@@ -51,7 +51,7 @@ describe('UploadStep', () => {
       processing_complete: false, processing_mode: 'slow', review_required: true,
       document: { job_id: 'pdf-draft', sha256: 'hash', page_count: 1, url: '/api/model-jobs/pdf-draft/documents/hash' },
       review_questions: [{ kind: 'unclear', item_ids: [], pages: [1], description: 'Nummer prüfen' }] });
-    const { container } = renderUploadStep({ setTops, onPdfExtracted, processingMode: 'slow' });
+    const { container } = renderUploadStep({ setTops, onPdfExtracted, processingMode: 'slow', autoDetectTopsFromPdf: false });
     fireEvent.change(container.querySelector<HTMLInputElement>('input[accept=".pdf,application/pdf"]')!, {
       target: { files: [new File(['pdf'], 'invitation.pdf', { type: 'application/pdf' })] },
     });
@@ -66,7 +66,9 @@ describe('UploadStep', () => {
   it('uses the selected mode for PDF extraction and locks the switch while it runs', async () => {
     let finish!: (value: { tops: string[]; metadata: object }) => void;
     vi.mocked(extractAgendaDataFromPDF).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-    const { container } = renderUploadStep({ processingMode: 'fast', setProcessingMode: vi.fn() });
+    const user = userEvent.setup();
+    const { container } = renderUploadStep({ processingMode: 'fast', setProcessingMode: vi.fn(), autoDetectTopsFromPdf: false });
+    await user.click(screen.getByText('Verarbeitungseinstellungen'));
     fireEvent.change(container.querySelector<HTMLInputElement>('input[accept=".pdf,application/pdf"]')!, {
       target: { files: [new File(['pdf'], 'invitation.pdf', { type: 'application/pdf' })] },
     });
@@ -109,7 +111,7 @@ describe('UploadStep', () => {
         setRememberSpeakers={vi.fn()}
         skipAgendaDetection={false}
         setSkipAgendaDetection={vi.fn()}
-        autoDetectTopsFromPdf={false}
+        autoDetectTopsFromPdf={true}
         setAutoDetectTopsFromPdf={vi.fn()}
       />,
     );
@@ -131,7 +133,7 @@ describe('UploadStep', () => {
     const setTops = vi.fn();
     const setPdfFile = vi.fn();
     const setExportMetadata = vi.fn();
-    const { container } = renderUploadStep({ setTops, setPdfFile, setExportMetadata });
+    const { container } = renderUploadStep({ setTops, setPdfFile, setExportMetadata, autoDetectTopsFromPdf: false });
 
     const input = container.querySelector<HTMLInputElement>('input[accept=".pdf,application/pdf"]');
     expect(input).not.toBeNull();
@@ -175,15 +177,14 @@ describe('UploadStep', () => {
     expect(screen.queryByText(/erfolgreich extrahiert/i)).not.toBeInTheDocument();
   });
 
-  it('enables pipeline PDF detection separately from skip agenda detection', async () => {
+  it('lets users select PDF processing at pipeline start in the settings', async () => {
     const user = userEvent.setup();
     const setAutoDetectTopsFromPdf = vi.fn();
     const setSkipAgendaDetection = vi.fn();
-    renderUploadStep({ setAutoDetectTopsFromPdf, setSkipAgendaDetection });
+    renderUploadStep({ autoDetectTopsFromPdf: false, setAutoDetectTopsFromPdf, setSkipAgendaDetection });
 
-    await user.click(screen.getByRole('checkbox', {
-      name: /TOPs automatisch aus PDF erkennen und direkt verarbeiten/i,
-    }));
+    await user.click(screen.getByText('Verarbeitungseinstellungen'));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Tagesordnungserkennung' }), 'pdf');
 
     expect(setAutoDetectTopsFromPdf).toHaveBeenCalledWith(true);
     expect(setSkipAgendaDetection).toHaveBeenCalledWith(false);
@@ -195,9 +196,8 @@ describe('UploadStep', () => {
     const setSkipAgendaDetection = vi.fn();
     renderUploadStep({ tops: ['Begruessung'], setTops, setSkipAgendaDetection });
 
-    await user.click(screen.getByRole('checkbox', {
-      name: /ohne TOPs und ohne automatische TOP-Erkennung/i,
-    }));
+    await user.click(screen.getByText('Verarbeitungseinstellungen'));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Tagesordnungserkennung' }), 'skip');
 
     expect(setSkipAgendaDetection).toHaveBeenCalledWith(true);
     expect(defaultProps.setAutoDetectTopsFromPdf).toHaveBeenCalledWith(false);
@@ -209,15 +209,50 @@ describe('UploadStep', () => {
     const setRememberSpeakers = vi.fn();
     renderUploadStep({ setRememberSpeakers });
 
+    const settings = screen.getByText('Verarbeitungseinstellungen');
+    expect(settings.closest('details')).not.toHaveAttribute('open');
+    await user.click(settings);
     const checkbox = screen.getByRole('checkbox', {
       name: /Sprecher dauerhaft merken/i,
     });
     expect(checkbox).not.toBeChecked();
-    expect(screen.getByText(/Dauerhafte Profile und Embeddings/i)).toBeInTheDocument();
+    expect(screen.getByText(/Sprecherprofile werden erst nach ausdrücklicher Bestätigung gespeichert/i)).toBeInTheDocument();
 
     await user.click(checkbox);
 
     expect(setRememberSpeakers).toHaveBeenCalledWith(true);
+  });
+
+  it('opens both file pickers by keyboard', async () => {
+    const user = userEvent.setup();
+    const { container } = renderUploadStep();
+    const audioPicker = vi.spyOn(container.querySelector<HTMLInputElement>('input[accept="audio/*"]')!, 'click');
+    const pdfPicker = vi.spyOn(container.querySelector<HTMLInputElement>('input[accept=".pdf,application/pdf"]')!, 'click');
+
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Audiodatei auswählen' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+    expect(audioPicker).toHaveBeenCalledOnce();
+
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'PDF auswählen' })).toHaveFocus();
+    await user.keyboard(' ');
+    expect(pdfPicker).toHaveBeenCalledOnce();
+  });
+
+  it('allows the existing manual agenda to close and reopen', async () => {
+    const user = userEvent.setup();
+    renderUploadStep({ tops: ['1 Haushalt'] });
+    const toggle = screen.getByText(/Tagesordnungspunkte/);
+    const details = toggle.closest('details');
+    expect(details).toHaveAttribute('open');
+    expect(screen.getByRole('textbox', { name: 'Tagesordnungseintrag 1' })).toHaveValue('1 Haushalt');
+
+    await user.click(toggle);
+    expect(details).not.toHaveAttribute('open');
+    await user.click(toggle);
+    expect(details).toHaveAttribute('open');
+    expect(screen.getByRole('textbox', { name: 'Tagesordnungseintrag 1' })).toHaveValue('1 Haushalt');
   });
 });
 
@@ -238,7 +273,7 @@ it('preserves manual TOP and metadata edits made while a PDF job is running', as
   vi.mocked(extractAgendaDataFromPDF).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   const setTops = vi.fn();
   const setExportMetadata = vi.fn();
-  const { container, rerender } = renderUploadStep({ setTops, setExportMetadata });
+  const { container, rerender } = renderUploadStep({ setTops, setExportMetadata, autoDetectTopsFromPdf: false });
   const input = container.querySelector<HTMLInputElement>('input[accept=".pdf,application/pdf"]')!;
   fireEvent.change(input, { target: { files: [new File(['pdf'], 'agenda.pdf', { type: 'application/pdf' })] } });
   rerender(<UploadStep {...defaultProps} tops={['Manual']} exportMetadata={{ ...defaultProps.exportMetadata, title: 'Manual title' }} setTops={setTops} setExportMetadata={setExportMetadata} />);

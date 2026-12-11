@@ -19,7 +19,6 @@ function reviewedLines(count: number, unassigned: number[] = []): AgendaLLMUsage
 
 const defaultProps: AssignmentStepProps = {
   onNext: vi.fn(),
-  onBack: vi.fn(),
   tops: ['Begruessung', 'Haushalt'],
   setTops: vi.fn(),
   transcript,
@@ -148,6 +147,33 @@ describe('AssignmentStep', () => {
     expect(onNext).toHaveBeenCalledTimes(1);
   });
 
+  it('supports speaker correction and opens the draft for the entire conversation without an agenda', async () => {
+    const user = userEvent.setup();
+    const onNext = vi.fn();
+    renderAssignmentStep({ tops: [], agendaDetection: null, onNext });
+
+    expect(screen.getByText('Das Protokoll umfasst das gesamte Gespräch.')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Tagesordnung' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Zeile 1 auswählen' })).toBeVisible();
+
+    const speakerEditor = screen.getByRole('button', { name: /^sprecher benennen/i });
+    expect(speakerEditor).toHaveAttribute('aria-expanded', 'false');
+    await user.click(speakerEditor);
+    expect(screen.getByRole('textbox', { name: 'SPEAKER_00 lokal benennen' })).toBeVisible();
+
+    await user.click(screen.getByRole('button', { name: 'Zum Protokollentwurf' }));
+    expect(onNext).toHaveBeenCalledOnce();
+  });
+
+  it('opens an existing protocol even if a restored transcript has no assignment', async () => {
+    const user = userEvent.setup();
+    const onNext = vi.fn();
+    renderAssignmentStep({ assignments: [null, null], hasSummaries: true, onNext });
+
+    await user.click(screen.getByRole('button', { name: 'Zum Protokoll' }));
+    expect(onNext).toHaveBeenCalledOnce();
+  });
+
   it('updates corrected transcript line text', async () => {
     const user = userEvent.setup();
     const setTranscript = vi.fn();
@@ -170,6 +196,7 @@ describe('AssignmentStep', () => {
     const onDetectAgenda = vi.fn();
     const setAssignments = vi.fn();
     renderAssignmentStep({ onDetectAgenda, setAssignments });
+    await user.click(screen.getByText('Tagesordnung und Vorschläge neu berechnen', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: 'TOP-Zuordnung neu berechnen' }));
     expect(onDetectAgenda).toHaveBeenCalledWith(true);
     expect(setAssignments).not.toHaveBeenCalled();
@@ -211,11 +238,12 @@ describe('AssignmentStep', () => {
       },
     });
 
+    await user.click(screen.getByRole('button', { name: /^sprecher benennen/i }));
     await user.selectOptions(
       screen.getByLabelText('SPEAKER_01 mit Sprecher zusammenführen'),
       'SPEAKER_00'
     );
-    await user.click(within(screen.getByRole('region', { name: 'Sprecherprüfung' })).getAllByRole('button', { name: /mergen/i })[1]!);
+    await user.click(within(screen.getByRole('region', { name: 'Sprecherprüfung' })).getAllByRole('button', { name: /^verbinden$/i })[1]!);
 
     expect(setTranscript).toHaveBeenCalledWith([
       transcript[0],
@@ -238,6 +266,7 @@ describe('AssignmentStep', () => {
     });
 
     await user.click(screen.getByText('Wir beraten den Haushalt'));
+    await user.click(screen.getByText('Zeilen und Segmente bearbeiten', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: /zeile mit vorheriger verbinden/i }));
 
     expect(setTranscript).toHaveBeenCalledWith([
@@ -272,6 +301,7 @@ describe('AssignmentStep', () => {
       onTranscriptStructureChange,
     });
 
+    await user.click(screen.getByText('Zeilen und Segmente bearbeiten', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: /gleiche sprecher zusammenführen/i }));
 
     expect(setTranscript).toHaveBeenCalledWith([
@@ -322,6 +352,7 @@ describe('AssignmentStep', () => {
 
     await user.click(screen.getByRole('button', { name: /Haushalt/i }));
     await user.click(screen.getByText('Wir beraten den Haushalt'));
+    await user.click(screen.getByText('Zeilen und Segmente bearbeiten', { selector: 'summary' }));
     await user.click(screen.getByRole('button', { name: /grenze ab hier setzen/i }));
 
     expect(setAssignments).toHaveBeenCalledWith([0, 1]);
@@ -368,6 +399,7 @@ describe('AssignmentStep', () => {
 
     fireEvent.click(screen.getByText('Hallo zusammen'));
     setAssignments.mockClear();
+    fireEvent.click(screen.getByText('TOPs bearbeiten', { selector: 'summary' }));
     fireEvent.keyDown(screen.getByLabelText(/ausgewählter top/i), { key: 'z', ctrlKey: true });
 
     expect(setAssignments).not.toHaveBeenCalled();
@@ -412,6 +444,7 @@ describe('AssignmentStep', () => {
       assignments: [0, 1],
     });
 
+    await user.click(screen.getByText('TOPs bearbeiten', { selector: 'summary' }));
     await user.clear(screen.getByLabelText(/ausgewählter top/i));
     await user.type(screen.getByLabelText(/ausgewählter top/i), 'Eroeffnung');
     await user.click(screen.getByRole('button', { name: /top umbenennen/i }));
