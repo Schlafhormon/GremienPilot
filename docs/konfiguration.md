@@ -11,11 +11,13 @@ Die Datei `.env` im Projektordner enthält die lokalen Einstellungen. Als Vorlag
 | Ausgabe | Protokoll bis 4.096; Agenda/PDF bis 8.192 Tokens |
 | Thinking | Beide Modi aus; Slow behält unabhängige Quellenprüfungen |
 | Zuordnungsblöcke | bis zu 80 Zeilen, kompaktes Antwortformat |
-| Audio-Upload | bis zu 2 GiB |
+| Upload | jeweils bis 2 GiB Audio und Einladung, bis 4 GiB plus 1 MiB für die gesamte Anfrage |
 
-Der Adapter schreibt den Protokolltext mit seinem festen Trainingsprompt. Eine
+Im Landtags-Stil schreibt der Adapter den Protokolltext mit seinem festen
+Trainingsprompt. Für den eigenen Stil verwendet das Gemma-Basismodell die
+persönlichen Stilvorgaben ohne LoRA. Eine
 nachträgliche Absatzquellen- oder Kategorienzuordnung entfällt in beiden Modi.
-Fast übernimmt ausschließlich den ungeprüften LoRA-Entwurf. Slow prüft jeden Teil
+Fast übernimmt den ungeprüften Entwurf im gewählten Stil. Slow prüft jeden Teil
 gegen seine vollständigen Originalbeiträge und erhält den Text unverändert;
 Hinweise werden separat gespeichert und exportiert. Eine abgeschlossene Prüfung
 garantiert keine Fehlerfreiheit; bei Prüffehlern bleibt der Entwurf erhalten.
@@ -44,6 +46,7 @@ Die wichtigsten Laufzeitvariablen können in `.env` gesetzt werden.
 | Variable | Beschreibung | Standard |
 | --- | --- | --- |
 | `HF_TOKEN` / `HUGGINGFACE_TOKEN` | HuggingFace-Token für PyAnnote, wenn Modelle nicht vorinstalliert sind | leer |
+| `FRONTEND_BIND_ADDRESS` | IPv4-Bindung des Webports. [Zugriff absichern](installation.md#gremienpilot-starten), bevor eine Netzfreigabe eingerichtet wird. | `127.0.0.1` |
 | `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD` | PyTorch-2.6+-Kompatibilität für WhisperX/pyannote-Checkpoints | `1` |
 | `WHISPER_MODEL` | Whisper-Modell | `large-v2` |
 | `WHISPER_DEVICE` | Gerät für WhisperX (`cpu`, `cuda`, `auto`) | Compose: `cpu` |
@@ -59,7 +62,7 @@ Die wichtigsten Laufzeitvariablen können in `.env` gesetzt werden.
 | `PROTOKOLL_MODEL_DISK_GB` | Setup-Umgebungsvariable: Modell-Speicherplatzreserve in GB, keine RAM-Messung | `40` |
 | `LLM_MODEL` | Modellalias für Protokoll, TOP-Zuordnung und PDF | `gemma-4-31b` |
 | `LLM_PROVIDER` | `llama-cpp`, optional `ollama` oder `openai-compatible` | `llama-cpp` |
-| `LLM_SUMMARY_STYLE` | Fester Adapter-Prompt (`gemma4-lora`) oder bisherige JSON-Zusammenfassung (`structured`) | `gemma4-lora` |
+| `LLM_SUMMARY_STYLE` | Landtags-Stil mit festem Adapter-Prompt (`gemma4-lora`), eigener Stil ohne LoRA (`gemma4-custom`) oder strukturierte JSON-Zusammenfassung (`structured`) | `gemma4-lora` |
 | `LLM_FAST_REASONING_EFFORT` / `LLM_SLOW_REASONING_EFFORT` | Thinking je Modus; leere Werte verwenden den Modusstandard | beide `none` |
 | `LLM_THINKING_TOKENS` | Denkreserve; llama.cpp erhält zusätzlich dieses Denklimit | Gemma-Profil `0` |
 | `LLM_OUTPUT_TOKENS` / `LLM_OUTPUT_PARAMETER` | Ausgabe überschreiben / externe API: `max_tokens` oder `max_completion_tokens` | leer / `max_tokens` |
@@ -68,7 +71,7 @@ Die wichtigsten Laufzeitvariablen können in `.env` gesetzt werden.
 | `LLM_GPU_LAYERS` / `LLM_KEEP_ALIVE` | GPU-Layer (`0`: CPU; llama.cpp beim Start) / optionale Ollama-Modellhaltezeit | `12` / Ollama-Wert |
 | `LLM_IMAGE_TOKENS` | Reserve je Bild; leer modellabhängig, explizit `0` verweigert Bilder | Gemma/llama.cpp `1120` |
 | `LLM_TOKENIZER_PATH` / `LLM_TOKENIZER_MODEL` | Leer: mitgelieferter Gemma-Tokenizer; explizite Pfade müssen zum Modell passen | automatisch für Gemma 4/llama.cpp |
-| `LLM_MODEL_REVISION` | Unveränderliche Modellrevision für Cache; Ollama nutzt Digest | SHA-256 der Q4_K_M-Datei |
+| `LLM_MODEL_REVISION` | Unveränderliche Revision des konfigurierten Modells für Cache und Wiederaufnahme. Ollama ermittelt den Digest selbst. | leer, für den mitgelieferten lokalen Gemma-Dienst gilt die geprüfte GGUF-Prüfsumme |
 | `LLM_REASONING_EFFORT` / `LLM_THINKING` | Veraltete globale Schalter; die getrennten Moduseinstellungen haben Vorrang | nicht mehr für Fast/Slow verwenden |
 | `LLM_TIMEOUT_SECONDS` | Veralteter Alias für das gemeinsame Lese-/Inaktivitätslimit | `120` |
 | `LLM_CHUNK_CHARS` | Chunk-Größe für lange TOP-Texte | `12000` |
@@ -101,8 +104,8 @@ Die wichtigsten Laufzeitvariablen können in `.env` gesetzt werden.
 | `AGENDA_MODEL_ATTEMPTS` / `AGENDA_REPAIR_SPLIT_DEPTH` | Maximale Versuche je ungültiger Antwort / Reparaturteilungen; keine fachlichen Ersatzregeln | `2` / `3` |
 | `AGENDA_SOURCE_REQUEST_ROUNDS` | Zusätzliche Runden für vom Modell angeforderte Originalquellen | `2` |
 | `AGENDA_DETECTION_CHUNK_OVERLAP_LINES`, `AGENDA_DETECTION_CONTEXT_WINDOW_BEFORE/AFTER`, `AGENDA_DETECTION_GAP_REVIEW_MAX_CALLS`, `AGENDA_DETECTION_BOUNDARY_REVIEW_MAX_CALLS` | Veraltet; vollständige unabhängige Prüfung ersetzt Stichproben und heuristische Kontextfenster | – |
-| `PERSISTENCE_DB_PATH` | SQLite-Pfad im Backend-Container | `/app/data/sessions.sqlite3` |
-| `MAX_UPLOAD_BYTES` | maximale Uploadgröße | `2147483648` |
+| `PERSISTENCE_DB_PATH` | SQLite-Pfad, [Speicherorte und Sicherung](installation.md#sicherung-und-wiederherstellung) | Compose `/app/state/sessions.sqlite3`, Kubernetes `/app/data/sessions.sqlite3`, Entwicklung `data/sessions.sqlite3` |
+| `MAX_UPLOAD_BYTES` | Grenze je Datei in Byte. Die Gesamtgrenze für Multipart-Anfragen ist der doppelte Wert plus 1 MiB einschließlich Formulardaten und Headern der einzelnen Teile. | `2147483648` |
 | `TRANSCRIPTION_CONCURRENCY` | Legacy-Einstellung; dauerhafte Jobs verwenden die gemeinsame serielle Warteschlange | `1` |
 | `PIPELINE_CONCURRENCY` | Legacy-Einstellung; dauerhafte Jobs verwenden die gemeinsame serielle Warteschlange | `1` |
 | `SUMMARY_CONCURRENCY` | Legacy-Einstellung; dauerhafte Modelljobs werden gemeinsam seriell verarbeitet | `1` |
@@ -140,8 +143,12 @@ Modell- und Adapterrevision, Prompts und Quellen gehen in die Cache- und Jobvers
 Änderungen erfordern neue Jobs; bestehende Sitzungsdaten bleiben erhalten.
 
 Details zu Providerverträgen, Tokenzählung und Migration: [Modellkonfiguration](llm-configuration.md).
-Das Modellfeld im Browser für dieses Profil leer lassen. Der Adapter-Prompt ist fest;
-gespeicherte eigene Zusammenfassungsprompts gelten nur für `structured`.
+Das Modellfeld im Browser für das lokale Profil leer lassen. Der feste
+Adapter-Prompt steht in `app/backend/prompt_gemma.txt`. Die Vorgabe für
+`gemma4-custom` wird als `custom_summary_prompt` gespeichert. Der ältere allgemeine
+Zusammenfassungsprompt gilt nur für `structured`. Externe Modellnamen benötigen
+einen passenden Dienst und eine eigene verifizierte Revision. Eine abweichende
+Modellwahl im Browser übernimmt die lokale Gemma-Prüfsumme nicht.
 
 ### LLM-Nutzung für automatische TOP-Zuordnung
 
@@ -156,14 +163,24 @@ stehen in der Konfigurationstabelle und in `.env.example`.
 
 | Variable | Bedeutung | Standard |
 | --- | --- | --- |
-| `PROTOKOLL_BUILD_LOCAL` | lokale Images aus diesem Repository bauen (`auto`, `true`, `false`) | `auto` |
-| `PROTOKOLL_PRECACHE_MODELS` | ML-Modelle beim lokalen Build vorladen | `0` |
+| `PROTOKOLL_BUILD_LOCAL` | Setup baut lokal. Zulässig sind `auto` und `true`. | `auto` |
+| `PROTOKOLL_PRECACHE_MODELS` | Mit `1` Modelle beim lokalen Build vorladen. Erfordert `HF_TOKEN`. | `0` |
 | `PROTOKOLL_BUILD_NO_CACHE` | Docker-Build ohne Cache erzwingen | `false` |
-| `PROTOKOLL_IMAGE_TAG` | veröffentlichte App-Images auf einen Release-Tag pinnen | leer |
-| `PROTOKOLL_PULL_POLICY` | Pull-Verhalten für Images (`missing`, `always`, `never`) | `missing` |
-| `FRONTEND_IMAGE`, `BACKEND_IMAGE`, `BACKEND_GPU_IMAGE` | explizite Image-Referenzen verwenden | leer |
+| `PROTOKOLL_PULL_POLICY` | Setup lädt fehlende Laufzeit-Images mit `--pull missing`. | `missing` |
 
-`build` verwendet immer die lokalen Image-Namen
-`ki-protokollierung-frontend:local`, `ki-protokollierung-backend:local` bzw.
-`ki-protokollierung-backend:gpu-local`. Die Image-Variablen sind vor allem für
-manuelle Compose-Aufrufe oder veröffentlichte Images relevant.
+`build` und die Erstinstallation verwenden `gremienpilot-frontend:gemma4-lora`
+sowie `gremienpilot-backend:gemma4-lora` (CPU) oder
+`gremienpilot-backend:gpu-gemma4-lora` (GPU). Ein `start` vorhandener Container
+behält deren Images. Bei `PROTOKOLL_BUILD_LOCAL=false`, `PROTOKOLL_IMAGE_TAG`,
+eigenen App-Image-Namen oder den Pull-Regeln `always` und `never` bricht das
+Setup vor dem Neubau ab. Für eigene Images die vollständigen Referenzen inklusive
+Tag über `FRONTEND_IMAGE`, `BACKEND_IMAGE` und `BACKEND_GPU_IMAGE` setzen und
+Compose direkt mit der gewünschten `--pull`-Option verwenden.
+
+Für das Vorladen übergibt das Setup `HF_TOKEN` aus der Umgebung oder `.env`
+als BuildKit-Secret an das Backend. Die lokale Datei `.certs/custom-ca.crt`
+bindet es für App- und Konverter-Builds ein, sofern vorhanden. Bei direktem
+`docker compose build` für Vorladen `HF_TOKEN` in der Prozessumgebung setzen,
+`PROTOKOLL_PRECACHE_MODELS=1` wählen und eine eigene CA bei Bedarf mit
+`CUSTOM_CA_FILE=./.certs/custom-ca.crt` angeben. Keine Schlüssel als Build-Argument
+übergeben.

@@ -30,8 +30,13 @@ bleiben im Image. Unter Linux/macOS entstehen Dateien mit der Benutzer-ID des
 Setup-Aufrufs. Teil-Downloads sind fortsetzbar; nach einem Fehler genügt erneut
 `setup build`. Frühere lokale Konvertierungsumgebungen bleiben unangetastet.
 Die Dateien bleiben lokal und werden nicht eingecheckt. Beim Start prüft llama.cpp
-diese Prüfsummen. Eine vorhandene, nicht leere `checksums.sha256` überspringt die
-Modellvorbereitung einschließlich des Konverter-Builds im Setup.
+diese Prüfsummen. Das Setup überspringt die Vorbereitung erst, wenn die
+Adapterrevision in `manifest.json`, der erwartete GGUF-Digest und alle drei
+Dateien mit `checksums.sha256` übereinstimmen. Fehlt bei laufendem Modellserver
+eine Datei oder schlägt die Prüfung fehl, laufende Aufträge beenden lassen,
+`setup stop` und `setup build` ausführen. Nach einem Prüfsummenfehler verwirft
+der Downloader unbrauchbare Teile. Ein gewöhnlicher Netzabbruch erhält
+vollständig geladene Bereiche für den nächsten Versuch.
 Für das lokale Setup müssen die Anwendungimages lokal gebaut werden.
 
 Falls eine ältere Konverter-Version mit `getpwuid(): uid not found: 1000`

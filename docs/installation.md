@@ -99,6 +99,14 @@ http://localhost:3000
 
 Parallele Installationen können `FRONTEND_PORT`, `BACKEND_PORT` und `LLAMA_PORT` in `.env` anpassen.
 
+Alle drei Ports sind im Einzelplatzbetrieb an `127.0.0.1` gebunden. Die Anwendung
+hat keine Benutzerverwaltung. Für einen gemeinsamen Zugang möglichst einen
+authentifizierenden Reverse Proxy mit TLS vor den Webport schalten. Nur wenn der
+Proxy auf einem anderen Rechner steht, in `.env` die lokale IPv4-Adresse der dafür
+vorgesehenen Netzkarte als `FRONTEND_BIND_ADDRESS` setzen und die Firewall auf den
+Proxy beschränken. `0.0.0.0` gibt den Webport auf allen IPv4-Schnittstellen frei.
+Backend und Modellserver bleiben auf Loopback. Nach einer Änderung `build` ausführen.
+
 Für spätere Starts ohne Neubau verwenden Sie:
 
 ```powershell
@@ -135,7 +143,7 @@ eingebunden. Lokale Änderungen oder abweichende Commits meldet der Dienst in
 den Einstellungen.
 
 Schlägt der Start der neuen Container fehl, versucht der Dienst die zuvor
-laufenden Images wiederherzustellen. Die Arbeitskopie bleibt auf dem geholten
+laufenden Images samt zugehörigen Startdateien wiederherzustellen. Die Arbeitskopie bleibt auf dem geholten
 Commit. Nach Behebung der Ursache können Sie in den Einstellungen erneut suchen
 und die Installation wiederholen.
 
@@ -150,6 +158,10 @@ Funktion die Installation des konfigurierten GitHub-Stands auslösen. Bei einem
 Fehler zeigt die Oberfläche die Ursache an. Die Logs des Diensts erhalten Sie
 mit `docker compose logs updater`.
 
+Die Versionsprüfung bezieht sich auf die laufenden App-Images. Ohne passende
+Revisionsangaben gilt ihr Stand als unbekannt. Ändern sich Gateway oder
+Update-Dienst, beachten Sie die [Hinweise zur Aktualisierung](updates.md).
+
 ## Setup-Befehle
 
 | Befehl | Windows | macOS/Linux |
@@ -163,9 +175,11 @@ mit `docker compose logs updater`.
 | Logs anzeigen | `.\setup.ps1 logs` | `./setup.sh logs` |
 | Container und Docker-Volumes entfernen | `.\setup.ps1 cleanup` | `./setup.sh cleanup` |
 
-Nach Änderungen im Repository führen Sie `build` aus. Das baut Frontend und
-Backend neu, entfernt vorhandene Container automatisch und erstellt die Container
-neu. Die Modell-Volumes bleiben
+Nach Änderungen im Repository führen Sie `build` aus. Das Setup prüft vor dem
+Entfernen vorhandener Container den Modellsatz und baut die App-Images lokal.
+Bei fehlenden oder beschädigten Dateien und laufendem Modellserver bricht es
+vorher ab. Lassen Sie aktive Aufträge abschließen und verwenden Sie dann
+`stop` und erneut `build`. Die Modell-Volumes bleiben
 standardmäßig erhalten; fehlende Modelle oder Modelle, die sich durch geänderte
 Konfiguration ergeben, werden beim Start nachgeladen. Nur wenn Sie die Frage zum
 Behalten der Modell-Volumes ausdrücklich mit `n` beantworten, werden die Modelle
@@ -173,6 +187,11 @@ gelöscht und anschließend erneut heruntergeladen.
 
 Bei einer vorhandenen Installation startet `start` die Container. Beim ersten
 Aufruf führt derselbe Befehl die Installation durch.
+
+Das Setup prüft Backend, Modellserver, Oberfläche und den Diagnoseaufruf über den
+Webzugang. Wenn die Wartezeit abläuft, liefert es einen Fehlercode. Laufende
+Downloads und Container bleiben dabei erhalten. Mit `start` können Sie die
+Bereitschaft später erneut prüfen.
 
 ## GPU-Modus
 
@@ -279,12 +298,62 @@ oder über das Setup:
 ./setup.sh logs
 ```
 
-### Cleanup
+## Sicherung und Wiederherstellung
 
-Das entfernt Container und Docker-Volumes, darunter die Modell-Caches von
-Hugging Face und Torch. Die Gemma-Dateien liegen im Projekt unter `data/gemma4/`. Die lokalen Bind-Mounts `uploads/` und
-`data/` bleiben bestehen; löschen Sie diese Ordner nur bewusst, wenn auch
-hochgeladene Dateien und gespeicherte Sitzungen entfernt werden sollen.
+| Betrieb | SQLite mit Sitzungen, Jobs und Profilen | Audio und PDF |
+| --- | --- | --- |
+| Compose | Volume `backend_state`, im Backend `/app/state/sessions.sqlite3` | `./uploads/` am Host, `/app/uploads/` im Container |
+| Entwicklung ab `app/backend/` | `data/sessions.sqlite3` relativ zum Arbeitsverzeichnis | `uploads/` relativ zum Arbeitsverzeichnis |
+| Kubernetes | PVC `tops-backend-data`, Pfad `/app/data/sessions.sqlite3` | gleiches PVC, Pfad `/app/uploads/` |
+
+Prüfen Sie abweichende Werte von `PERSISTENCE_DB_PATH`. Halten Sie für eine
+konsistente Sicherung neue Zugriffe an, lassen Sie Jobs abschließen und stoppen
+Sie die Anwendung. Kopieren Sie eine laufende SQLite-Datei nie isoliert. Öffnen
+Sie die Linux-Datenbank im Docker-Volume auch nicht mit Windows-SQLite.
+
+Im Compose-Projektordner mit vorhandenem Backend-Image verwenden Sie folgende
+Befehle. Bei GPU-Betrieb ergänzen Sie nach `docker compose` jeweils
+`-f docker-compose.yml -f docker-compose.gpu.yml`. Wählen Sie für jede Sicherung
+einen neuen Verzeichnisnamen.
+
+```bash
+docker compose stop
+docker compose run --rm --no-deps -T -v ./scripts/session_backup.py:/app/session_backup.py:ro backend python /app/session_backup.py backup /app/data/backups/stand-1
+```
+
+Warten Sie auf `OK` und Rückgabecode 0. Das Hilfsprogramm hält die Workersperre,
+erstellt mit der SQLite-Backup-API eine geprüfte Kopie im Datenbank-Volume und
+sichert die geschlossene Kopie zusammen mit allen Uploads und Prüfsummen nach
+`./data/backups/stand-1/` auf dem Host. Übertragen Sie diesen Ordner verschlüsselt
+an einen getrennten, zugriffsgeschützten Speicherort. Bewahren Sie den zugehörigen
+Code- und Modellstand sowie die Konfiguration mit Zugangsdaten separat geschützt
+auf. Zum Fortsetzen der ursprünglichen Installation genügt `setup start`.
+
+Für den Wiederherstellungstest richten Sie ein **neues, leeres** Compose-Projekt
+mit eigenem Projektnamen, eigener Konfiguration und einem passenden Backend-Image
+ein. Wählen Sie freie Ports. Übertragen Sie den Sicherungsordner an dieselbe
+Stelle unter `./data/backups/`. Vor dem ersten Backend-Start ausführen.
+
+```bash
+docker compose run --rm --no-deps -T -v ./scripts/session_backup.py:/app/session_backup.py:ro backend python /app/session_backup.py restore /app/data/backups/stand-1
+```
+
+Nur eine Sicherung aus vertrauenswürdiger Quelle verwenden. Das Werkzeug prüft
+die Dateien und benötigt eine leere Datenbankposition und ein leeres
+Upload-Verzeichnis unter demselben Pfad wie zuvor. Bei Abbruch eine neue leere
+Testinstallation verwenden. Nach `OK` die benötigten Modelle bereitstellen und
+das Setup starten. Eine Sitzung öffnen, Profil, Transkript, Audio und verlinktes
+PDF prüfen. Im Cluster denselben Ablauf in einem Wartungs-Pod mit dem PVC und
+separatem Sicherungsziel durchführen, während die Backend-Replik auf null steht.
+
+## Cleanup
+
+**Cleanup löscht die Sitzungsdatenbank im Volume `backend_state` einschließlich
+Jobs und Sprecherprofilen.** Vorher sichern und Wiederherstellung prüfen.
+Auch die Container und Modell-Caches von Hugging Face und Torch werden entfernt.
+Die Bind-Mounts `uploads/` und `data/` mit Audio, PDF, Gemma-Dateien, möglichen
+Modellantworten und lokalen Sicherungen bleiben erhalten. Zum Entfernen der
+Container unter Erhalt der Datenbank genügt `remove`.
 
 ```bash
 ./setup.sh cleanup
