@@ -67,20 +67,20 @@ Die wichtigsten Laufzeitvariablen können in `.env` gesetzt werden.
 | `LLM_THINKING_TOKENS` | Denkreserve; llama.cpp erhält zusätzlich dieses Denklimit | Gemma-Profil `0` |
 | `LLM_OUTPUT_TOKENS` / `LLM_OUTPUT_PARAMETER` | Ausgabe überschreiben / externe API: `max_tokens` oder `max_completion_tokens` | leer / `max_tokens` |
 | `LLM_TEMPERATURE`, `LLM_TOP_P`, `LLM_TOP_K`, `LLM_SEED` | Sampling; `top_k` für llama.cpp/Ollama | leer |
-| `LLM_CONNECT_TIMEOUT_SECONDS`, `LLM_READ_TIMEOUT_SECONDS`, `LLM_TOTAL_TIMEOUT_SECONDS` | Verbindung / Inaktivität / Gesamtlimit; Gesamtwert `0` erlaubt lange Streams | `10` / Legacy-Alias / `0` |
-| `LLM_GPU_LAYERS` / `LLM_KEEP_ALIVE` | GPU-Layer (`0`: CPU; llama.cpp beim Start) / optionale Ollama-Modellhaltezeit | `12` / Ollama-Wert |
+| `LLM_CONNECT_TIMEOUT_SECONDS`, `LLM_READ_TIMEOUT_SECONDS`, `LLM_TOTAL_TIMEOUT_SECONDS` | Verbindung / Inaktivität / Gesamtlimit. Gesamtwert `0` erlaubt lange Streams. | Compose `60` / `LLM_TIMEOUT_SECONDS` / `0`, Kubernetes `10` / `LLM_TIMEOUT_SECONDS` / `0` |
+| `LLM_GPU_LAYERS` / `LLM_KEEP_ALIVE` | GPU-Layer beim Start von llama.cpp / optionale Ollama-Modellhaltezeit | Compose CPU `0`, GPU `12` / Ollama-Wert |
 | `LLM_IMAGE_TOKENS` | Reserve je Bild; leer modellabhängig, explizit `0` verweigert Bilder | Gemma/llama.cpp `1120` |
 | `LLM_TOKENIZER_PATH` / `LLM_TOKENIZER_MODEL` | Leer: mitgelieferter Gemma-Tokenizer; explizite Pfade müssen zum Modell passen | automatisch für Gemma 4/llama.cpp |
 | `LLM_MODEL_REVISION` | Unveränderliche Revision des konfigurierten Modells für Cache und Wiederaufnahme. Ollama ermittelt den Digest selbst. | leer, für den mitgelieferten lokalen Gemma-Dienst gilt die geprüfte GGUF-Prüfsumme |
 | `LLM_REASONING_EFFORT` / `LLM_THINKING` | Veraltete globale Schalter; die getrennten Moduseinstellungen haben Vorrang | nicht mehr für Fast/Slow verwenden |
-| `LLM_TIMEOUT_SECONDS` | Veralteter Alias für das gemeinsame Lese-/Inaktivitätslimit | `120` |
+| `LLM_TIMEOUT_SECONDS` | Gemeinsames Inaktivitätslimit bei leerem `LLM_READ_TIMEOUT_SECONDS` | Compose CPU `3600`, GPU `600`, Kubernetes `120` |
 | `LLM_CHUNK_CHARS` | Chunk-Größe für lange TOP-Texte | `12000` |
 | `SUMMARY_OUTPUT_TOKENS` | Ausgabebudget je Zusammenfassungs-/Prüfaufruf | `4096` |
 | `SUMMARY_MODEL_ATTEMPTS` | Versuche für ungültige strukturierte Modellantworten | `2` |
 | `SUMMARY_RECONCILIATION_ROUNDS` | Gezielte Modellklärung, danach konkrete Prüffragen | `2` |
 | `LLM_OLLAMA_NATIVE` | Veraltete Providerwahl; `LLM_PROVIDER` hat Vorrang | leer |
 | `LLM_CONTEXT_TOKENS` | Gemeinsames Eingabe-/Ausgabebudget; llama.cpp wird mit demselben Wert gestartet | `16384` |
-| `LLM_CPU_THREADS` | Inferenzthreads, unabhängig von Whisper | llama.cpp: `12` |
+| `LLM_CPU_THREADS` | Inferenzthreads, unabhängig von Whisper | leer, llama.cpp wählt automatisch (`--threads -1`) |
 | `LLM_MAX_RETRIES` | Gemeinsame Wiederholungen vorübergehender Transportfehler | `2` |
 | `LLM_CACHE_DIR` | Cache validierter Antworten; enthält vertrauliche Sitzungsdaten, leer deaktiviert | Compose: `/app/data/llm-cache` |
 | `LLM_AUDIT_DIR` | Optionaler privater Diagnoseordner für Anfrage, Endergebnis und Konfigurationsstand | leer |
@@ -110,15 +110,16 @@ Die wichtigsten Laufzeitvariablen können in `.env` gesetzt werden.
 | `PIPELINE_CONCURRENCY` | Legacy-Einstellung; dauerhafte Jobs verwenden die gemeinsame serielle Warteschlange | `1` |
 | `SUMMARY_CONCURRENCY` | Legacy-Einstellung; dauerhafte Modelljobs werden gemeinsam seriell verarbeitet | `1` |
 | `MODEL_JOB_LEASE_SECONDS` / `MODEL_JOB_MAX_ATTEMPTS` | Übernahme-Lease mit Heartbeat / begrenzte Jobversuche einschließlich Neustarts | `60` / `3` |
-| `LLM_LOAD_TIMEOUT_SECONDS` | Modellladen/erste Ausgabe; danach zählt nur echte Ausgabe gegen das Lese-Inaktivitätslimit | `1800` |
+| `LLM_LOAD_TIMEOUT_SECONDS` | Modellladen und erste Ausgabe. Danach zählt nur echte Ausgabe gegen das Inaktivitätslimit. | Compose CPU `14400`, GPU `3600`, Kubernetes `1800` |
 | `MODEL_DOCUMENT_RETENTION_DAYS` | PDF-Aufbewahrung nach Abschluss/Abbruch; `0` unbegrenzt, Bereinigung nur explizit | `0` |
 | `PDF_RENDER_DPI` | Auflösung jeder Originalseite; bei kleinen Schriften erhöhen | `180` |
 | `PDF_MAX_PAGE_PIXELS` / `PDF_MAX_PAGES` | Harte Bild-/Dokumentgrenzen; Überschreitung schlägt sichtbar fehl, keine Seitenkürzung | `16000000` / `100` |
 | `PDF_OUTPUT_TOKENS` | Gewünschtes Ausgabebudget je Extraktions-, Zusammenführungs- und Prüfaufruf; `LLM_OUTPUT_TOKENS` hat gegebenenfalls Vorrang | `8192` |
 | `PDF_MODEL_ATTEMPTS` / `PDF_REVIEW_ROUNDS` | Schema-/Leerantwort-Reparaturversuche je Schritt / vollständige unabhängige Seitenprüfrunden | `3` / `3` |
 
-PDF-Auswertung benötigt ein bildfähiges Modell und eine passende, explizit gesetzte
-`LLM_IMAGE_TOKENS`-Reserve (`0` verweigert Bilder). Auch das Zusammenführen aller
+Die Bildauswertung von PDF-Seiten benötigt ein bildfähiges Modell und eine
+passende `LLM_IMAGE_TOKENS`-Reserve (`0` verweigert Bilder). Im lokalen
+Gemma-Profil wird die Reserve automatisch gesetzt. Auch das Zusammenführen aller
 Seiteninventare und die Prüfung des Gesamtergebnisses müssen in `LLM_CONTEXT_TOKENS`
 passen; überschrittene Budgets führen zu einem sichtbaren Fehler. Es gibt keine
 Text-Heuristik und keine Ersatzagenda aus dem Transkript bei vorgesehenem PDF.
@@ -155,8 +156,12 @@ Modellwahl im Browser übernimmt die lokale Gemma-Prüfsumme nicht.
 `AGENDA_DETECTION_USE_LLM=true` aktiviert die LLM-Zuordnung. API-Aufrufe können
 mit `use_llm` bzw. `agenda_use_llm` den Serverstandard überschreiben;
 PDF-Extraktion und Zusammenfassungen sind davon unabhängig.
-Für CPU-Betrieb die Timeouts ausreichend hoch setzen: Sie gelten je Aufruf.
-Unsicherheiten und Fehler bleiben getrennt sichtbar. Bekannte und erkannte Agenden erhalten eine vollständige unabhängige Modellprüfung; technische Vollständigkeit und Modellübereinstimmung beweisen keine fachliche Richtigkeit. Gemeinsame Beratungen und TOP-Status werden quellengebunden in den Sitzungsvorschlägen gespeichert. Weitere Einstellungen
+Für CPU-Betrieb die Zeitlimits je Aufruf ausreichend hoch setzen.
+Unsicherheiten und Fehler bleiben getrennt sichtbar. **Slow** prüft bekannte
+und erkannte Agenden unabhängig. **Fast** verwendet einen einzigen Durchlauf
+ohne zweite fachliche Prüfung. Technische Vollständigkeit und Modellübereinstimmung
+beweisen keine fachliche Richtigkeit. Gemeinsame Beratungen und TOP-Status werden
+quellengebunden in den Sitzungsvorschlägen gespeichert. Weitere Einstellungen
 stehen in der Konfigurationstabelle und in `.env.example`.
 
 ## Setup-Variablen

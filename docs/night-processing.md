@@ -1,6 +1,10 @@
 # Nächtliche Verarbeitung und Wiederaufnahme
 
-## PDF-Prüfvertrag `page-evidence-v3`
+## PDF-Prüfvertrag `page-evidence-v3` in Slow
+
+Die folgenden Abnahmebedingungen betreffen den geprüften Ablauf **Slow**.
+**Fast** liefert Entwürfe ohne unabhängige Abschlussprüfung.
+Die [Modusübersicht](processing-modes.md) beschreibt beide Abläufe.
 
 Die Seiteninventare und die Zusammenführung bleiben quellengebundene Entwürfe. Ein
 Ergebnis ist erst bestätigt, wenn alle Originalseiten und die Zusammenhänge
@@ -69,13 +73,14 @@ der Fehler sichtbar. Ein gestorbener Worker führt zu einem negativen Healthchec
 
 ## Kontrollierte Migration eines alten PDF-Abbruchs
 
-1. Eine konsistente SQLite-Sicherung mit der SQLite-Backup-API und eine separat
-   geprüfte Kopie aller Uploads erstellen. Laufzeitdaten und Sicherungen bleiben
-   ausschließlich unter ignorierten lokalen Datenverzeichnissen.
+1. Datenbank und Uploads gemeinsam [sichern](installation.md#sicherung-und-wiederherstellung).
+   Laufzeitdaten und Sicherungen bleiben ausschließlich unter ignorierten
+   lokalen Datenverzeichnissen.
 2. Tests bestehen lassen, Images lokal bauen und bisherige Images für Rückkehr
    erhalten. Keine Volumes löschen und keine Datenbank durch eine leere ersetzen.
 3. Backend stoppen. Die Migration in derselben Container-/Dateisystemumgebung
-   ausführen; Ollama bleibt für die Digest-Prüfung erreichbar.
+   ausführen. Den ursprünglichen Modellserver für die Identitätsprüfung
+   erreichbar lassen.
 4. Mit `python resume_pipeline.py JOB_ID --pdf-contract --fork-session` zunächst
    prüfen. `--apply` erstellt vor der Auftragsänderung eine weitere SQLite-Sicherung
    und zeichnet alte/neue Versionen, Checkpoint-Hashes und Sitzungsherkunft auf.
@@ -168,7 +173,7 @@ Entwürfe durchlaufen die abschließenden Originalquellenprüfungen ebenfalls.
 
 Nach Sicherung und Tests unterstützt `python resume_pipeline.py JOB_ID
 --source-contract` eine trockene Prüfung; mit `--apply` wird eine neue Sitzung
-und ein neuer Auftrag angelegt. Backend dafür stoppen, Ollama erreichbar lassen
+und ein neuer Auftrag angelegt. Backend dafür stoppen, Modellserver erreichbar lassen
 und ausschließlich die Linux-Containerumgebung verwenden. Die Migration lässt
 keine Konfigurations-/Modelländerung zu, prüft alle Original-Hashes, Audioabschluss,
 Transkriptgleichheit, Checkpointintegrität und die an Originalbilder/Kandidat/
@@ -191,11 +196,12 @@ llama.cpp-Dienst unter `http://llama:8080/v1`. Die Ausgabe enthält Kennzahlen. 
 bleiben lokal. Dieser Versuch ist keine End-to-End-Abnahme und wird nicht als
 bestandener Verarbeitungsschritt in den eigentlichen Auftrag übernommen.
 
-`setup.ps1 build` entfernt vorhandene Container, baut Images und zieht außerdem
-das Ollama-Image neu. Für eine kontrollierte Fehlerbehebung können stattdessen
-die gleichen lokalen Backend-/Frontend-Builds ausgeführt und anschließend nur
-diese beiden Dienste mit Compose neu erstellt werden. So bleiben Ollama-Image,
-Modell und Volumes unverändert. `setup.ps1 start` baut geänderten Code nicht neu.
+`setup.ps1 build` und `./setup.sh build` prüfen zuerst die Gemma-Dateien
+und bauen Backend, Frontend und Update-Dienst lokal. Erst danach werden die
+vorhandenen Container entfernt und neu erstellt. Compose lädt fehlende
+Laufzeit-Images mit `--pull missing`. Zu den Bereitschaftsprüfungen gehört der
+Aufruf von `/api/llm/diagnostics` über den Webzugang. Bei vorhandenen
+Containern übernimmt `start` keine Codeänderungen.
 
 ## Begrenzte Rekonstruktion und sichere Fortsetzung
 

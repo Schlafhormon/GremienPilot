@@ -1,7 +1,7 @@
 # Docker-Downloads hinter HTTPS-Prüfung
 
 Fehler wie `invalid peer certificate: UnknownIssuer` beim Build oder
-`x509: certificate signed by unknown authority` bei Ollama können auftreten,
+`x509: certificate signed by unknown authority` beim Download können auftreten,
 wenn Antivirus-Software (z. B. Norton Web/Mail Shield) oder ein Firmenproxy
 HTTPS-Verbindungen prüft. Windows vertraut dessen Stammzertifikat bereits;
 Linux-Container haben einen eigenen Zertifikatsspeicher.
@@ -27,18 +27,33 @@ New-Item -ItemType Directory -Force .certs | Out-Null
 .\setup.ps1 build
 ```
 
-`setup.ps1` übergibt das Zertifikat als BuildKit-Secret an Backend und Frontend.
-Das Backend ergänzt damit seinen CA-Speicher für Paket- und spätere
-Modell-Downloads; npm nutzt es zusätzlich während der Paketinstallation.
-Ollama erhält die Datei über einen schreibgeschützten Verzeichnismount und
-aktualisiert seinen CA-Speicher vor dem Start. Die HTTPS-Prüfung bleibt aktiv.
+`setup.ps1` und `setup.sh` übergeben das Zertifikat als BuildKit-Secret an
+Backend, Frontend und bei Bedarf an den Gemma-Konverter. Backend und Konverter
+ergänzen damit ihren CA-Speicher für Paket- und Modell-Downloads. Im Frontend
+verwendet npm das Zertifikat während der Paketinstallation. Beim Bau des
+Update-Diensts wird `.certs` schreibgeschützt eingebunden und `custom-ca.crt`
+in dessen CA-Speicher übernommen. Die HTTPS-Prüfung bleibt aktiv.
 
-Manuelle Docker-Builds (auch mit `Dockerfile.gpu-blackwell`) benötigen zusätzlich
-`--secret id=custom_ca,src=.certs/custom-ca.crt`. Nach Austausch oder Entfernung
-des Zertifikats mit `$env:PROTOKOLL_BUILD_NO_CACHE='true'; .\setup.ps1 build`
-neu bauen: Änderungen an Secret-Inhalten invalidieren den Docker-Buildcache
-nicht automatisch. Lokal damit gebaute Backend-Images enthalten das zusätzliche
-öffentliche Stammzertifikat.
+Bei manuellem `docker build` für die App-Images oder den Konverter zusätzlich
+`--secret id=custom_ca,src=.certs/custom-ca.crt` verwenden. Bei direktem
+`docker compose build` die Variable `CUSTOM_CA_FILE=./.certs/custom-ca.crt`
+für die App-Images setzen. Der lokale Update-Dienst liest aus `.certs`.
+
+Änderungen an Secrets invalidieren den Docker-Buildcache nicht automatisch.
+Nach Austausch oder Entfernung des Zertifikats ohne Cache neu bauen.
+
+```powershell
+$env:PROTOKOLL_BUILD_NO_CACHE='true'
+.\setup.ps1 build
+```
+
+```bash
+PROTOKOLL_BUILD_NO_CACHE=true ./setup.sh build
+```
+
+Der Konverter wird nur bei benötigter Modellvorbereitung neu gebaut.
+Lokal gebaute Backend-, Konverter- und Updater-Images mit eigener CA enthalten
+das zusätzliche öffentliche Stammzertifikat.
 
 Bei einem anderen Proxy das zugehörige Stammzertifikat aus dem vertrauenswürdigen
 Speicher oder von der zuständigen IT beziehen und ebenfalls als PEM ablegen.
