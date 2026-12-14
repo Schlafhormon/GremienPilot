@@ -20,6 +20,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 LIMIT = 4096
+OVERHEAD = 1024 * 1024
 
 
 class DNS(BaseRequestHandler):
@@ -54,8 +55,9 @@ class API(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
-        parts = [part.split(b"\r\n\r\n", 1)[1][:-2] for part in body.split(b"--boundary")[1:-1]]
-        if len(body) > 2 * LIMIT + 512:
+        parts = [part.split(b"\r\n\r\n", 1)[1][:-2] for part in body.split(b"--boundary")[1:-1]
+                 if b"filename=" in part]
+        if len(body) > 2 * LIMIT + OVERHEAD:
             result = b"combined"
         elif any(len(p) > LIMIT for p in parts):
             result = b"individual"
@@ -74,6 +76,19 @@ def request(ip, path, body=None):
     value = response.status, response.read()
     conn.close()
     return value
+
+
+def multipart(sizes, overhead):
+    head = b'--boundary\r\nContent-Disposition: form-data; name="'
+    body = head + b'audio"; filename="x.wav"\r\nContent-Type: audio/wav\r\n\r\n' + b"x" * sizes[0] + b"\r\n"
+    if len(sizes) > 1:
+        body += head + b'pdf"; filename="x.pdf"\r\nContent-Type: application/pdf\r\n\r\n' + b"x" * sizes[1] + b"\r\n"
+    end = b"--boundary--\r\n"
+    if overhead is not None:
+        field = head + b'padding"\r\n\r\n'
+        extra = sum(sizes) + overhead - len(body) - len(end) - len(field) - 2
+        body += field + b"a" * extra + b"\r\n"
+    return body + end
 
 
 def probe(domain, folder, dns, *, mismatched=False):
@@ -125,15 +140,10 @@ def probe(domain, folder, dns, *, mismatched=False):
         for ip in ["127.0.0.1", "127.0.0.2"]:
             assert request(ip, "/api/llm/diagnostics") == (200, b"api-probe")
             for sizes, overhead, result in [
-                ([LIMIT], None, b"accepted"), ([LIMIT, LIMIT], 512, b"accepted"),
-                ([LIMIT + 1], None, b"individual"), ([LIMIT, LIMIT], 513, b"combined"),
+                ([LIMIT], None, b"accepted"), ([LIMIT, LIMIT], OVERHEAD, b"accepted"),
+                ([LIMIT + 1], None, b"individual"), ([LIMIT, LIMIT], OVERHEAD + 1, b"combined"),
             ]:
-                body = b"".join(b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="x"\r\n'
-                                + b"X-Test: \r\n\r\n" + b"x" * size + b"\r\n"
-                                for size in sizes) + b"--boundary--\r\n"
-                if overhead is not None:
-                    extra = sum(sizes) + overhead - len(body)
-                    body = body.replace(b"X-Test: ", b"X-Test: " + b"a" * extra, 1)
+                body = multipart(sizes, overhead)
                 assert request(ip, "/api/pipeline/start", body) == (200 if result == b"accepted" else 413, result)
         assert dns.names == {"backend", expected}, dns.names
         print(f"PASS {domain} via {expected}: health, diagnostics, 8 upload probes")
