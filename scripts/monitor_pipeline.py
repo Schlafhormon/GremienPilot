@@ -1,4 +1,4 @@
-"""Local content-free acceptance measurements; never reads prompts or transcripts.
+"""Local acceptance measurements. Only aggregates and hashes leave the backend.
 
 Run from the repository root: python scripts/monitor_pipeline.py JOB_ID
 Reports to ignored data/measurements. Sampling continues across Docker outages.
@@ -9,10 +9,10 @@ import inspect
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import time
-import urllib.request
 
 
 def command(args):
@@ -73,12 +73,64 @@ def snapshot(db_path, job_id):
         return data
 
 
+def project_stats(container):
+    """Resolve the selected backend's Compose project; never sample the whole host."""
+    project = command(['docker', 'inspect', '--type', 'container', '--format',
+                       '{{index .Config.Labels "com.docker.compose.project"}}', container])
+    if project == 'unavailable' or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', project):
+        return 'unavailable'
+    ids = command(['docker', 'ps', '-q', '--filter', 'label=com.docker.compose.project=' + project]).splitlines()
+    if not ids or not all(re.fullmatch(r'[a-f0-9]{12,64}', item) for item in ids):
+        return 'unavailable'
+    return command(['docker', 'stats', '--no-stream', '--format', '{{.ID}} {{.CPUPerc}} {{.MemUsage}}', *ids])
+
+
+def provider_snapshot():
+    """Executed inside the backend so internal service names and config match."""
+    sample = {'status': 'unavailable'}
+    try:
+        import httpx
+        from llm_config import get_llm_config
+        config = get_llm_config()
+        sample['provider'] = 'ollama' if config.uses_ollama else config.provider
+        if not config.is_local_endpoint or sample['provider'] not in {'ollama', 'llama-cpp'}:
+            return dict(sample, status='not_probed')
+        url = config.base_url.removesuffix('/v1') + ('/api/ps' if config.uses_ollama else '/props')
+        response = httpx.get(url, headers={'Authorization': 'Bearer ' + config.api_key},
+                             follow_redirects=False, trust_env=False, timeout=5)
+        response.raise_for_status()
+        data = response.json()
+        if config.uses_ollama:
+            model = next((row for row in data['models']
+                          if row.get('name') in {config.model, config.model + ':latest'}), None)
+            if model is None:
+                return dict(sample, status='not_loaded')
+            for key in ('context_length', 'size_vram'):
+                if type(model.get(key)) is int:
+                    sample[key] = model[key]
+        else:
+            length = data['default_generation_settings']['n_ctx']
+            if type(length) is int:
+                sample['context_length'] = length
+            if type(data.get('is_sleeping')) is bool:
+                sample['is_sleeping'] = data['is_sleeping']
+        if 'context_length' in sample:
+            sample['status'] = 'ok'
+    except Exception:
+        # A failed optional probe must not hide a successful terminal DB sample.
+        # Provider errors can contain private text and stay inside the backend.
+        pass
+    return sample
+
+
 def live_snapshot(container, job_id):
     # All SQLite access must use the same Linux filesystem locks as the writer.
     # Opening a Docker Desktop bind-mounted live SQLite file with Windows SQLite
     # can incorrectly recover the Linux writer's journal and corrupt the database.
-    code = ('import sqlite3,json,os,sys,hashlib\nfrom pathlib import Path\n' + inspect.getsource(snapshot) +
-            '\nprint(json.dumps(snapshot(Path(os.environ["PERSISTENCE_DB_PATH"]), sys.argv[1])))')
+    code = ('import sqlite3,json,os,sys,hashlib\nfrom pathlib import Path\n' + inspect.getsource(snapshot)
+            + inspect.getsource(provider_snapshot)
+            + '\ndata = snapshot(Path(os.environ["PERSISTENCE_DB_PATH"]), sys.argv[1])'
+            + '\ndata["model_service"] = provider_snapshot()\nprint(json.dumps(data))')
     result = subprocess.run(['docker', 'exec', '-i', container, 'python', '-', job_id],
                             input=code, capture_output=True, text=True, timeout=15)
     if result.returncode:
@@ -97,24 +149,18 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     target = output / (args.job_id + '.jsonl')
     deadline = time.monotonic() + args.hours * 3600
-    active_seen = False
     while time.monotonic() < deadline:
         sample = dict(timestamp=datetime.now(timezone.utc).isoformat())
         try:
             sample.update(live_snapshot(args.container, args.job_id))
         except (sqlite3.Error, OSError, TypeError, ValueError, subprocess.TimeoutExpired):
             sample['storage'] = 'unavailable'
-        try:
-            models = json.load(urllib.request.urlopen('http://localhost:11434/api/ps', timeout=5))['models']
-            sample['models'] = [{k: m.get(k) for k in ('name', 'digest', 'size_vram', 'context_length')} for m in models]
-        except (OSError, ValueError):
-            sample['models'] = []
-        sample['containers'] = command(['docker', 'stats', '--no-stream', '--format', '{{.Name}} {{.CPUPerc}} {{.MemUsage}}'])
+            sample['model_service'] = {'status': 'unavailable'}
+        sample['containers'] = project_stats(args.container)
         sample['gpu'] = command(['nvidia-smi', '--query-gpu=utilization.gpu,utilization.memory,memory.used,memory.total,power.draw', '--format=csv,noheader,nounits'])
         with target.open('a', encoding='utf-8') as handle:
             handle.write(json.dumps(sample) + '\n')
-        active_seen |= sample.get('state') in {'running', 'queued', 'retry_wait'}
-        if active_seen and sample.get('state') in {'completed', 'review_required', 'failed', 'cancelled', 'superseded'}:
+        if sample.get('state') in {'completed', 'review_required', 'failed', 'cancelled', 'superseded'}:
             break
         time.sleep(max(1, min(60, args.interval)))
 

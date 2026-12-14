@@ -94,9 +94,16 @@ ein früherer Audio-Hash wird nicht erfunden.
 ## Messung und Abnahme
 
 `python scripts/monitor_pipeline.py JOB_ID` schreibt ausschließlich lokale,
-inhaltsfreie Stichproben nach `data/measurements/`. Erfasst werden Pipelinephase,
-Checkpoint-Anzahl, GPU-Auslastung/VRAM/Leistung und CPU-/RAM-Nutzung der Container.
-Das Monitoring überlebt vorübergehende Docker-/Datenbankausfälle. Vollständige
+inhaltsfreie Stichproben nach `data/measurements/`. Für andere Compose-Projekte
+den Backend-Container mit `--container NAME` wählen. CPU und RAM werden nur für
+die Container dieses Projekts erfasst. GPU-Auslastung, VRAM und Leistung sind
+geräteweite Werte, die auch von fremden Prozessen beeinflusst werden können.
+Das Backend liefert Pipelinephase, Checkpoint-Anzahl und Messwerte des lokalen
+Modellservers über `/props` (llama.cpp) bzw. `/api/ps` (Ollama, nur gewähltes Modell).
+`not_loaded` kennzeichnet ein entladenes Modell, `not_probed` einen externen
+oder nicht unterstützten Dienst und `unavailable` eine fehlende Messung.
+Das Monitoring überlebt vorübergehende Docker-/Datenbankausfälle. Es endet
+mit der ersten Messung eines Endzustands, auch bei bereits beendetem Job. Vollständige
 Modellaufrufe stehen in `durable_metrics`: Phase, Modell-Digest, Eingabe-/Ausgabetokens,
 Ladezeit, Prompt-Verarbeitungszeit, Generierungszeit und Wall-Clock-Zeit.
 Abgebrochene Aufrufe liefern möglicherweise keine abschließenden Tokenzähler;
@@ -177,8 +184,10 @@ kopieren. Die alte Hostdatei `data/sessions.sqlite3` bleibt unbenutzt.
 `scripts/validate_context_block.py` führt vor einem langen Wiederanlauf genau den
 ersten realen Kontextblock und eine unabhängige Prüfung aller darin enthaltenen
 Originalquellen aus. Es läuft im Linux-Backend mit separater Datenbank unter
-`/app/state/validations/`, verweigert entfernte Modellendpunkte und prüft die
-unveränderte Modellidentität/Konfiguration. Ausgabe: nur Kennzahlen. Rohantworten
+`/app/state/validations/`, verweigert laufende Pipelinejobs und entfernte
+Modellendpunkte und prüft die unveränderte Modellidentität samt Digest und
+Konfiguration. Beide Validierungsprogramme akzeptieren den internen
+llama.cpp-Dienst unter `http://llama:8080/v1`. Die Ausgabe enthält Kennzahlen. Rohantworten
 bleiben lokal. Dieser Versuch ist keine End-to-End-Abnahme und wird nicht als
 bestandener Verarbeitungsschritt in den eigentlichen Auftrag übernommen.
 
