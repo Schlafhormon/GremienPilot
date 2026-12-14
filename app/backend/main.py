@@ -3080,7 +3080,7 @@ def summarize_pipeline_segments(
                     "review_warnings": [warning.to_dict() for warning in review.warnings],
                     "fallback_used": result.fallback_used,
                     "chunks_processed": result.chunks_processed,
-                    "llm_usage": getattr(result, "llm_usage", {}),
+                    "llm_usage": {**getattr(result, "llm_usage", {}), "original_line_indices": list(range(len(transcript)))},
                     "duration_seconds": result.duration_seconds,
                 }
             }
@@ -3104,7 +3104,9 @@ def summarize_pipeline_segments(
                     lines=[{**line,'speaker':(speaker_names or {}).get(line['speaker'],line['speaker'])} for line in transcript])
                 return {0:partial.summary}, {0:dict(structured=partial.structured.to_dict(),
                     source_links=[link.to_dict() for link in review.source_links],
-                    review_warnings=[w.to_dict() for w in review.warnings],llm_usage=partial.llm_usage,error=safe_exception_label(exc))}
+                    review_warnings=[w.to_dict() for w in review.warnings],
+                    llm_usage={**partial.llm_usage, "original_line_indices": list(range(len(transcript)))},
+                    error=safe_exception_label(exc))}
             return {}, {
                 0: {
                     "structured": None,
@@ -4635,6 +4637,13 @@ async def export_protocol_endpoint(request: ProtocolExportRequest):
         saved_session = get_required_session(request.session_id)
         saved_reviews = saved_session.get('summary_reviews') or {}
         request.summary_reviews = {**request.summary_reviews, **saved_reviews}
+        if (not saved_session.get("tops") or saved_session.get("skipped_assignment")) and 0 in saved_reviews:
+            # Older whole-session jobs have no TOP assignments or explicit source indices.
+            # Check every submitted line so adding or removing a line invalidates the proof.
+            usage = saved_reviews[0].get("llm_usage") or {}
+            request.summary_reviews[0] = {**saved_reviews[0], "llm_usage": {
+                **usage, "original_line_indices": list(range(len(request.transcript))),
+            }}
         pipeline = load_latest_pipeline_job_for_session(request.session_id)
         if pipeline and pipeline['status'] != 'completed':
             raise HTTPException(409, 'Pipeline noch nicht abgeschlossen')

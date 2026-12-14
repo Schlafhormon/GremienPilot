@@ -209,3 +209,26 @@ def test_old_job_version_is_rejected_before_any_model_or_runner_call():
     saved = durable.load(job['job_id'])
     assert saved['state'] == 'failed'
     assert 'neue Verarbeitung erforderlich' in saved['error']
+
+
+@pytest.mark.parametrize("mode", ["fast", "slow"])
+def test_whole_session_export_checks_all_lines_including_legacy_jobs(monkeypatch, mode):
+    setup_model(monkeypatch, mode)
+    result = generate(mode)
+    state = dict(session_state(result), tops=[], top_ids=[], skipped_assignment=True, assignments=[None, None])
+    client = TestClient(main.app)
+    # Archived whole-session reviews have no explicit index list.
+    persistence.save_session("gemma-session", state)
+    payload = dict(session_id="gemma-session", tops=["Gesamtes Gespräch"], format="txt",
+                   assignments=state["assignments"], summaries=state["summaries"], transcript=review_lines())
+    response = client.post("/api/export", json=payload)
+    assert response.status_code == 200
+    assert "frühere Text- oder Transkriptfassung" not in response.text
+    assert ("Ungeprüfter Entwurf" in response.text) == (mode == "fast")
+    payload["transcript"][1]["text"] = "Anderer Beitrag"
+    assert "frühere Text- oder Transkriptfassung" in client.post("/api/export", json=payload).text
+
+    monkeypatch.setattr(main, "summarize_segment", lambda *args, **kwargs: result)
+    _, reviews = main.summarize_pipeline_segments("whole", transcript=review_lines(), tops=[],
+        assignments=[None, None], options={"processing_mode": mode})
+    assert reviews[0]["llm_usage"]["original_line_indices"] == [0, 1]
