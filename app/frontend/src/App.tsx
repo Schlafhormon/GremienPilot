@@ -220,25 +220,11 @@ function currentSourceSnapshot(
   return snapshot;
 }
 
-function replaceExactLabels<T>(value: T, replacements: Record<string, string>): T {
-  const entries = Object.entries(replacements)
-    .filter(([oldLabel, newLabel]) => oldLabel && newLabel && oldLabel !== newLabel)
-    .sort(([left], [right]) => right.length - left.length);
-  if (entries.length === 0) return value;
-  const escaped = entries.map(([label]) => label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const pattern = new RegExp(`(^|[^\\p{L}\\p{N}_])(${escaped.join('|')})(?=$|[^\\p{L}\\p{N}_])`, 'gu');
-  const replacementMap = Object.fromEntries(entries);
-  const visit = (item: unknown): unknown => {
-    if (typeof item === 'string') {
-      return item.replace(pattern, (_match, prefix: string, label: string) => `${prefix}${replacementMap[label]}`);
-    }
-    if (Array.isArray(item)) return item.map(visit);
-    if (item && typeof item === 'object') {
-      return Object.fromEntries(Object.entries(item).map(([key, child]) => [key, visit(child)]));
-    }
-    return item;
-  };
-  return visit(value) as T;
+function flagChangedLabels(state: SummaryState, text: string | undefined, previousLabels: string[]): SummaryState {
+  // The saved session reconciles unambiguous diarization placeholders.
+  // Suspend direct export until that response arrives for any matching label.
+  if (!text || state.status !== 'ready' || !previousLabels.some(label => label && text.includes(label))) return state;
+  return { ...state, status: 'review_required', change_reasons: ['label_changed'] };
 }
 
 function hasTechnicalProcessingFailure(session: SessionResponse, detection?: AgendaDetectionResponse | null): boolean {
@@ -261,31 +247,6 @@ function hasAnySummaryArtifact(session: SessionResponse | SessionDraft): boolean
     return true;
   }
   return Object.keys(session.summary_reviews ?? {}).length > 0;
-}
-
-function applySuggestedSpeakerNames(
-  session: SessionResponse,
-  observations: SpeakerObservation[] = []
-): Record<string, string> {
-  const speakerNames = { ...(session.speaker_names ?? {}) };
-  observations.forEach((observation) => {
-    if (observation.status !== "suggested") {
-      return;
-    }
-    const suggestedName =
-      observation.profile_display_name?.trim() || observation.display_name?.trim();
-    if (!suggestedName) {
-      return;
-    }
-    const currentName = speakerNames[observation.local_speaker_id]?.trim();
-    if (
-      !currentName ||
-      currentName.toLowerCase() === observation.local_speaker_id.toLowerCase()
-    ) {
-      speakerNames[observation.local_speaker_id] = suggestedName;
-    }
-  });
-  return speakerNames;
 }
 
 export default function App() {
@@ -353,6 +314,8 @@ export default function App() {
   const [summaryJob, setSummaryJob] = useState<SummaryJob | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [speakerNames, setSpeakerNames] = useState<Record<string, string>>({});
+  const [sessionSpeakerConsent, setSessionSpeakerConsent] = useState(false);
+  const [linkingSpeaker, setLinkingSpeaker] = useState(false);
   const [skippedAssignment, setSkippedAssignment] = useState(false);
   const [skipAgendaDetection, setSkipAgendaDetection] = useState(initialPreferences.agenda === 'skip');
   const [autoDetectTopsFromPdf, setAutoDetectTopsFromPdf] = useState(initialPreferences.agenda === 'pdf');
@@ -644,6 +607,7 @@ export default function App() {
     setAssignments(session.assignments ?? []);
     setAgendaProposals(session.agenda_proposals ?? null);
     const restored = session as SessionResponse;
+    setSessionSpeakerConsent(Boolean(restored.remember_speakers));
     setPdfSourceJobId(session.pdf_source_job_id ?? null);
     setHasPdfSource(restored.has_pdf_source ?? Boolean(restored.pdf_extraction?.document));
     setAgendaJob(restored.latest_agenda_job ?? null);
@@ -731,36 +695,24 @@ export default function App() {
       localStorage.removeItem(ACTIVE_PIPELINE_KEY);
       return;
     }
-    const speakerObservations = result.speaker_observations ?? [];
-    const suggestedSpeakerNames = applySuggestedSpeakerNames(result.session, speakerObservations);
-    const speakerReplacements: Record<string, string> = {};
-    Object.keys(suggestedSpeakerNames).forEach((speakerId) => {
-      const previous = result.session.speaker_names?.[speakerId]?.trim() || speakerId;
-      const next = suggestedSpeakerNames[speakerId]?.trim() || speakerId;
-      if (previous !== next) speakerReplacements[previous] = next;
-    });
-    const sessionWithSuggestedSpeakers: SessionResponse = {
+    // A suggested name remains a candidate until the server confirms the link.
+    const completedSession: SessionResponse = {
       ...result.session,
-      speaker_names: suggestedSpeakerNames,
-      summaries: replaceExactLabels(result.session.summaries, speakerReplacements),
-      summary_reviews: replaceExactLabels(
-        result.summary_reviews ?? result.session.summary_reviews,
-        speakerReplacements
-      ),
+      summary_reviews: result.summary_reviews ?? result.session.summary_reviews,
     };
     const completedPipeline = { ...result.pipeline, warnings: result.warnings?.length ? result.warnings : result.pipeline.warnings };
     const agendaDetectionResult = result.agenda_detection ?? null;
-    applySession(sessionWithSuggestedSpeakers, activeSessionIdRef.current === result.session.session_id);
+    applySession(completedSession, activeSessionIdRef.current === result.session.session_id);
 
     setPipelineJob(completedPipeline);
     setPipelineId(null);
-    setJobId(sessionWithSuggestedSpeakers.job_id ?? result.job?.job_id ?? completedPipeline.transcription_job_id ?? null);
-    setAgendaProposals(sessionWithSuggestedSpeakers.agenda_proposals ??
+    setJobId(completedSession.job_id ?? result.job?.job_id ?? completedPipeline.transcription_job_id ?? null);
+    setAgendaProposals(completedSession.agenda_proposals ??
       (agendaDetectionResult ? { version: 1, source: null, result: agendaDetectionResult } : null));
     setAgendaDetectionError(null);
     setIsProcessing(false);
     setPipelineIssue(null);
-    setPipelineNotice(hasTechnicalProcessingFailure(sessionWithSuggestedSpeakers, agendaDetectionResult)
+    setPipelineNotice(hasTechnicalProcessingFailure(completedSession, agendaDetectionResult)
       ? INCOMPLETE_PIPELINE_NOTICE : null);
     setCurrentStep(2);
 
@@ -941,7 +893,7 @@ export default function App() {
     }
 
     unsavedInMemory.current = !keepPending(sessionId, { draft: payload, baseline: summaryBaselineRef.current });
-    if (isGeneratingSummary || (summaryJob && ['pending', 'processing', 'cancelling'].includes(summaryJob.status))) return;
+    if (linkingSpeaker || isGeneratingSummary || (summaryJob && ['pending', 'processing', 'cancelling'].includes(summaryJob.status))) return;
 
     const queueSave = () => {
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
@@ -1012,6 +964,7 @@ export default function App() {
     isLoadingRouteSession,
     isProcessing,
     isGeneratingSummary,
+    linkingSpeaker,
     summaryJob,
     pipelineId,
     route.sessionId,
@@ -1120,6 +1073,65 @@ export default function App() {
       ? summaryJob.summary_job_id
       : null;
 
+  const mergeServerSession = useCallback((refreshed: SessionResponse) => {
+    if (activeSessionIdRef.current !== refreshed.session_id ||
+        (refreshed.revision ?? 0) < (sessionRevisionRef.current ?? 0)) return;
+    if (saveConflictRef.current) return;
+    const merged = mergeSummarySession(latestPayloadRef.current, summaryBaselineRef.current, refreshed, pauseOnConflict);
+    if (saveConflictRef.current) return;
+    summaryBaselineRef.current = refreshed;
+    latestPayloadRef.current = merged;
+    sessionRevisionRef.current = refreshed.revision ?? sessionRevisionRef.current;
+    setSessionRevision(sessionRevisionRef.current);
+    setJobId(merged.job_id ?? null);
+    setPdfSourceJobId(merged.pdf_source_job_id ?? null);
+    setSessionSpeakerConsent(Boolean(refreshed.remember_speakers));
+    setProcessingMode(merged.processing_mode ?? "slow");
+    setLlmSettings(settings => ({ ...settings,
+      summaryStyle: merged.summary_style ?? DEFAULT_LLM_SETTINGS.summaryStyle,
+      customSummaryPrompt: merged.custom_summary_prompt ?? DEFAULT_LLM_SETTINGS.customSummaryPrompt,
+    }));
+    setEnforceTopOrder(merged.enforce_top_order ?? false);
+    setTops(merged.tops);
+    setTopIds(merged.top_ids ?? []);
+    setTranscript(merged.transcript ?? []);
+    setAssignments(merged.assignments);
+    setSpeakerNames(merged.speaker_names);
+    setAgendaProposals(merged.agenda_proposals ?? null);
+    setSkippedAssignment(merged.skipped_assignment);
+    if (merged.export_metadata) setExportMetadata(merged.export_metadata);
+    setSummaries(normalizeSummaries(merged.summaries));
+    setSummaryReviews(normalizeSummaryReviews(merged.summary_reviews));
+    setSummaryStates(normalizeSummaryStates(merged.summary_states));
+    setSessionMessage(null);
+  }, [pauseOnConflict]);
+
+  const saveSpeakerObservation = async (action: (revision?: number) => Promise<SpeakerObservation>) => {
+    if (!sessionId || saveConflictRef.current) throw new Error('Bitte prüfen Sie zuerst den Sitzungsstand.');
+    pendingSaveRef.current?.();
+    setLinkingSpeaker(true);
+    try {
+      if (!await saveChainRef.current || sessionId !== activeSessionIdRef.current || saveConflictRef.current) {
+        throw new Error('Sitzung konnte vor der Zuordnung nicht gespeichert werden.');
+      }
+      const updated = await action(sessionRevisionRef.current ?? undefined);
+      const refreshed = await loadSession(sessionId);
+      if (sessionId === activeSessionIdRef.current && currentPayloadRef.current === lastSavedPayloadRef.current) {
+        loadedSessionBaselineRef.current = sessionId;
+      }
+      mergeServerSession(refreshed);
+      return updated;
+    } catch (error) {
+      if (sessionId === activeSessionIdRef.current && error instanceof SessionConflictError) {
+        saveConflictRef.current = true;
+        setSessionConflict(error.message);
+      }
+      throw error;
+    } finally {
+      setLinkingSpeaker(false);
+    }
+  };
+
   const [summaryPollAttempt, setSummaryPollAttempt] = useState(0);
   useEffect(() => {
     if (!activeSummaryJobId || !sessionId || route.view !== 'editor' || route.sessionId !== sessionId) return;
@@ -1130,31 +1142,7 @@ export default function App() {
     const refresh = async () => {
       const refreshed = await loadSession(sessionId);
       if (cancelled || activeSessionIdRef.current !== sessionId) return;
-      if (saveConflictRef.current) return;
-      const merged = mergeSummarySession(latestPayloadRef.current, summaryBaselineRef.current, refreshed, pauseOnConflict);
-      if (saveConflictRef.current) return;
-      summaryBaselineRef.current = refreshed;
-      latestPayloadRef.current = merged;
-      sessionRevisionRef.current = refreshed.revision ?? sessionRevisionRef.current;
-      setSessionRevision(sessionRevisionRef.current);
-      setProcessingMode(merged.processing_mode ?? "slow");
-      setLlmSettings(settings => ({ ...settings,
-        summaryStyle: merged.summary_style ?? DEFAULT_LLM_SETTINGS.summaryStyle,
-        customSummaryPrompt: merged.custom_summary_prompt ?? DEFAULT_LLM_SETTINGS.customSummaryPrompt,
-      }));
-      setEnforceTopOrder(merged.enforce_top_order ?? false);
-      setTops(merged.tops);
-      setTopIds(merged.top_ids ?? []);
-      setTranscript(merged.transcript ?? []);
-      setAssignments(merged.assignments);
-      setSpeakerNames(merged.speaker_names);
-      setAgendaProposals(merged.agenda_proposals ?? null);
-      setSkippedAssignment(merged.skipped_assignment);
-      if (merged.export_metadata) setExportMetadata(merged.export_metadata);
-      setSummaries(normalizeSummaries(merged.summaries));
-      setSummaryReviews(normalizeSummaryReviews(merged.summary_reviews));
-      setSummaryStates(normalizeSummaryStates(merged.summary_states));
-      setSessionMessage(null);
+      mergeServerSession(refreshed);
     };
     void pollSummaryJob(activeSummaryJobId, async (job) => {
       if (cancelled || !['pending', 'processing', 'cancelling'].includes(job.status)) return;
@@ -1183,7 +1171,7 @@ export default function App() {
       controller.abort();
       window.clearTimeout(retryTimer);
     };
-  }, [activeSummaryJobId, sessionId, summaryPollAttempt, route.view, route.sessionId, pauseOnConflict, handleMissingSession]);
+  }, [activeSummaryJobId, sessionId, summaryPollAttempt, route.view, route.sessionId, mergeServerSession, handleMissingSession]);
 
   const handleRestoreSession = async () => {
     if (!restoreCandidate) return;
@@ -1696,22 +1684,16 @@ export default function App() {
     setPipelineNotice(null);
   };
 
-  const handleSpeakerNamesChange: Dispatch<SetStateAction<Record<string, string>>> = (action) => {
-    setSpeakerNames((current) => {
-      const next = typeof action === 'function' ? action(current) : action;
-      const replacements: Record<string, string> = {};
-      for (const speakerId of new Set([...Object.keys(current), ...Object.keys(next)])) {
-        const oldLabel = current[speakerId]?.trim() || speakerId;
-        const newLabel = next[speakerId]?.trim() || speakerId;
-        if (oldLabel !== newLabel) replacements[oldLabel] = newLabel;
-      }
-      if (Object.keys(replacements).length > 0) {
-        setSummaries((values) => replaceExactLabels(values, replacements));
-        setSummaryReviews((values) => replaceExactLabels(values, replacements));
-      }
-      return next;
-    });
-  };
+  const handleSpeakerNamesChange: Dispatch<SetStateAction<Record<string, string>>> = useCallback(action => {
+    const next = typeof action === 'function' ? action(speakerNames) : action;
+    if (next === speakerNames) return;
+    setSpeakerNames(next);
+    const changed = [...new Set([...Object.keys(speakerNames), ...Object.keys(next)])]
+      .filter(id => (speakerNames[id] || id) !== (next[id] || id))
+      .map(id => speakerNames[id] || id);
+    if (changed.length) setSummaryStates(Object.fromEntries(Object.entries(effectiveSummaryStates)
+      .map(([index, state]) => [index, flagChangedLabels(state, summaries[Number(index)], changed)])));
+  }, [speakerNames, effectiveSummaryStates, summaries]);
 
   const handleTopsChange = (nextTops: string[], nextTopIds: string[]) => {
     const previousIds = topIds;
@@ -1727,7 +1709,15 @@ export default function App() {
     };
     setSummaries((values) => remap(values));
     setSummaryReviews((values) => remap(values));
-    setSummaryStates((values) => remap(values));
+    const nextStates = remap(effectiveSummaryStates);
+    nextTopIds.forEach((id, i) => {
+      const previousIndex = previousIds.indexOf(id);
+      const title = tops[previousIndex];
+      if (title && title !== nextTops[i] && nextStates[i]) {
+        nextStates[i] = flagChangedLabels(nextStates[i]!, summaries[previousIndex], [title]);
+      }
+    });
+    setSummaryStates(nextStates);
     setSkippedAssignment(!nextTops.length);
     setSkipAgendaDetection(!nextTops.length);
     setTopIds(nextTopIds);
@@ -2020,9 +2010,10 @@ export default function App() {
           audioUrl={audioUrl ?? undefined}
           speakerNames={speakerNames}
           setSpeakerNames={handleSpeakerNamesChange}
+          onSaveObservation={saveSpeakerObservation}
           sessionId={sessionId}
           hasSummaries={hasSummaryArtifactsInState}
-          rememberSpeakers={rememberSpeakers}
+          rememberSpeakers={sessionSpeakerConsent}
         />
       ) : (
         <SummaryStep

@@ -78,7 +78,7 @@ function renderEditorWithSpeakerState(
         speakerNames={names}
         setSpeakerNames={trackedSetNames}
         sessionId="session-1"
-        rememberSpeakers
+        rememberSpeakers={overrides.rememberSpeakers ?? true}
       />
     );
   }
@@ -440,5 +440,23 @@ describe('SpeakerNameEditor', () => {
     expect(screen.getByLabelText('SPEAKER_00 lokal benennen')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /neues profil merken/i })).not.toBeInTheDocument();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('allows one deliberate manual link without opting in to suggestions for other speakers', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse([aliceProfile]))
+      .mockResolvedValueOnce(jsonResponse([aliceSuggestion]))
+      .mockResolvedValueOnce(jsonResponse({ ...aliceSuggestion, status: 'manual' }))
+      .mockResolvedValueOnce(jsonResponse([aliceProfile]));
+    vi.stubGlobal('fetch', fetchMock);
+    renderEditorWithSpeakerState({ rememberSpeakers: false });
+    await userEvent.click(screen.getByRole('button', { name: 'Profil manuell zuordnen' }));
+    const target = await screen.findByLabelText('SPEAKER_00 bestehendem Profil zuordnen');
+    await waitFor(() => expect(target).toBeEnabled());
+    await userEvent.selectOptions(target, 'alice');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Bestehendem Profil zuordnen' })[0]!);
+    expect(fetchMock.mock.calls[2]![0]).toBe('/api/sessions/session-1/speaker-observations/manual');
+    expect(screen.queryByText(/Vorschlag: Alice/)).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('diagnostics'))).toBe(false);
   });
 });

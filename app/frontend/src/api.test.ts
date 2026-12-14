@@ -714,9 +714,10 @@ describe('api session client', () => {
     await createSpeakerProfile({ displayName: 'Bob Global', scope: 'committee-1' });
     await listSpeakerObservations('session-1');
     await listSpeakerMatchDiagnostics('session-1');
-    await confirmSpeakerObservation('session-1', 7, { profileId: 'alice' });
+    await confirmSpeakerObservation('session-1', 7, { profileId: 'alice', revision: 3 });
     await unassignSpeakerObservation('session-1', 7);
     await createManualSpeakerObservation('session-1', {
+      revision: 4,
       localSpeakerId: 'SPEAKER_00',
       profileId: 'alice',
       observationId: 7,
@@ -752,6 +753,7 @@ describe('api session client', () => {
       '/api/sessions/session-1/speaker-observations/7/confirm'
     );
     expect(JSON.parse(fetchMock.mock.calls[8]![1]!.body as string)).toMatchObject({
+      revision: 3,
       profile_id: 'alice',
     });
     expect(fetchMock.mock.calls[9]![0]).toBe(
@@ -762,6 +764,7 @@ describe('api session client', () => {
       '/api/sessions/session-1/speaker-observations/manual'
     );
     expect(JSON.parse(fetchMock.mock.calls[10]![1]!.body as string)).toMatchObject({
+      revision: 4,
       local_speaker_id: 'SPEAKER_00',
       profile_id: 'alice',
       observation_id: 7,

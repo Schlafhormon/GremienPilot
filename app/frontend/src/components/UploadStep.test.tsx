@@ -58,6 +58,13 @@ it('explains and enforces the active file and request limits before upload', () 
   expect(screen.getByRole('alert')).toHaveTextContent(/Audioaufnahme.*3 Byte/);
 });
 
+it('explains local retention and explicit global storage before the upload', () => {
+  const { rerender } = renderUploadStep();
+  expect(screen.getByText(/keine Stimmvektoren automatisch gespeichert/)).toBeVisible();
+  rerender(<UploadStep {...defaultProps} rememberSpeakers />);
+  expect(screen.getByText(/bis die letzte verknüpfte Sitzung gelöscht wird/)).toBeVisible();
+});
+
 describe('UploadStep', () => {
   it('shows an incomplete PDF draft and waits for explicit adoption', async () => {
     const setTops = vi.fn();

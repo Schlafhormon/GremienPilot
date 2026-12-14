@@ -65,6 +65,7 @@ export default function AssignmentStep({
   audioUrl,
   speakerNames,
   setSpeakerNames,
+  onSaveObservation,
   sessionId,
   hasSummaries = false,
   rememberSpeakers = false,
@@ -685,6 +686,8 @@ export default function AssignmentStep({
       {transcript.length > 0 && (
         <section aria-label="Sprecherprüfung">
           <SpeakerNameEditor
+            key={sessionId}
+            onSaveObservation={onSaveObservation}
             transcript={transcript}
             setTranscript={setTranscript}
             speakerNames={speakerNames}

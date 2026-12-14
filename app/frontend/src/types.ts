@@ -182,6 +182,7 @@ export interface SessionSavePayload {
 }
 
 export interface SessionResponse extends SessionSavePayload {
+  remember_speakers?: boolean;
   has_pdf_source?: boolean;
   latest_pdf_job?: import('./api').ModelJob | null;
   latest_agenda_job?: import('./api').ModelJob | null;
@@ -552,6 +553,7 @@ export interface ProcessingStepProps {
 }
 
 export interface AssignmentStepProps {
+  onSaveObservation?: (action: (revision?: number) => Promise<SpeakerObservation>) => Promise<SpeakerObservation>;
   sourceLines?: number[][];
   pipelineWarnings?: string[];
   agendaJob?: import('./api').ModelJob | null;

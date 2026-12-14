@@ -470,6 +470,11 @@ export default function UploadStep({
         Maximal {formatLimit(limits.max_upload_bytes)} pro Datei und {formatLimit(limits.max_request_bytes)} insgesamt einschließlich Formulardaten.
       </p>}
       {sizeError && <p role="alert" className="text-sm text-red-800">{sizeError}</p>}
+      <p className="text-sm text-slate-600">
+        {rememberSpeakers
+          ? 'Für Vorschläge speichert die Anwendung Stimmvektoren zur Aufnahme, bis die letzte verknüpfte Sitzung gelöscht wird. Erst Ihre Bestätigung speichert die Stimme im dauerhaften Profil.'
+          : 'Ohne „Sprecher dauerhaft merken“ werden keine Stimmvektoren automatisch gespeichert. Sie können später einzelne Stimmen ausdrücklich einem dauerhaften Profil zuordnen.'}
+      </p>
       <div className="flex sm:justify-end">
         <button
           type="button"

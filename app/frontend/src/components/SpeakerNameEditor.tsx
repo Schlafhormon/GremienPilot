@@ -13,6 +13,7 @@ import {
   updateSpeakerProfile,
 } from '../api';
 import type {
+  AssignmentStepProps,
   SpeakerMatchDiagnostic,
   SpeakerObservation,
   SpeakerProfile,
@@ -21,6 +22,7 @@ import type {
 import AudioPlayer from './AudioPlayer';
 
 interface SpeakerNameEditorProps {
+  onSaveObservation?: AssignmentStepProps['onSaveObservation'];
   transcript: TranscriptLine[];
   setTranscript: (transcript: TranscriptLine[]) => void;
   speakerNames: Record<string, string>;
@@ -64,6 +66,7 @@ function shouldApplyAcceptedProfileName(
 }
 
 export default function SpeakerNameEditor({
+  onSaveObservation,
   transcript,
   setTranscript,
   speakerNames,
@@ -89,6 +92,7 @@ export default function SpeakerNameEditor({
   const editorId = useId();
   const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({});
   const [profiles, setProfiles] = useState<SpeakerProfile[]>([]);
+  const [manualLink, setManualLink] = useState(false);
   const [observations, setObservations] = useState<SpeakerObservation[]>([]);
   const [diagnostics, setDiagnostics] = useState<SpeakerMatchDiagnostic[]>([]);
   const [reviewStatus, setReviewStatus] = useState<ReviewStatus>('idle');
@@ -104,7 +108,7 @@ export default function SpeakerNameEditor({
     if (!isExpanded || !sessionId) {
       return;
     }
-    if (!rememberSpeakers) {
+    if (!rememberSpeakers && !manualLink) {
       setProfiles([]);
       setObservations([]);
       setDiagnostics([]);
@@ -120,14 +124,15 @@ export default function SpeakerNameEditor({
     Promise.all([
       listSpeakerProfiles(),
       listSpeakerObservations(sessionId),
-      listSpeakerMatchDiagnostics(sessionId),
+      rememberSpeakers ? listSpeakerMatchDiagnostics(sessionId) : Promise.resolve([]),
     ])
       .then(([loadedProfiles, loadedObservations, loadedDiagnostics]) => {
         if (!isCurrent) {
           return;
         }
         setProfiles(loadedProfiles);
-        setObservations(loadedObservations);
+        setObservations(rememberSpeakers ? loadedObservations :
+          loadedObservations.filter(observation => observation.status !== 'suggested'));
         setDiagnostics(loadedDiagnostics);
         setReviewStatus('ready');
         const firstProfile = loadedProfiles[0];
@@ -151,7 +156,7 @@ export default function SpeakerNameEditor({
     return () => {
       isCurrent = false;
     };
-  }, [isExpanded, sessionId, rememberSpeakers]);
+  }, [isExpanded, sessionId, rememberSpeakers, manualLink]);
 
   const suggestionsBySpeaker = useMemo(() => {
     const grouped = new Map<string, SpeakerObservation>();
@@ -262,16 +267,16 @@ export default function SpeakerNameEditor({
 
   const runSpeakerAction = async (
     speakerId: string,
-    action: () => Promise<SpeakerObservation>,
+    action: (revision?: number) => Promise<SpeakerObservation>,
     successMessage: string
   ) => {
     setActionSpeaker(speakerId);
     setActionMessage(null);
     setReviewError(null);
     try {
-      const updated = await action();
+      const updated = await (onSaveObservation ? onSaveObservation(action) : action());
       setObservations((current) => upsertObservation(current, updated));
-      applyObservationName(speakerId, updated);
+      if (!onSaveObservation) applyObservationName(speakerId, updated);
       setActionMessage(updated.embedding_warning || successMessage);
       await refreshProfiles();
       await refreshDiagnostics();
@@ -290,7 +295,7 @@ export default function SpeakerNameEditor({
     }
     runSpeakerAction(
       speakerId,
-      () => confirmSpeakerObservation(sessionId, suggestion.observation_id),
+      revision => confirmSpeakerObservation(sessionId, suggestion.observation_id, { revision }),
       'Vorschlag wurde dauerhaft bestätigt.'
     );
   };
@@ -347,7 +352,7 @@ export default function SpeakerNameEditor({
   };
 
   const handleRememberNewProfile = (speakerId: string, suggestion?: SpeakerObservation) => {
-    if (!sessionId || !rememberSpeakers) {
+    if (!sessionId || (!rememberSpeakers && !manualLink)) {
       return;
     }
     const displayName = speakerNames[speakerId]?.trim();
@@ -357,8 +362,9 @@ export default function SpeakerNameEditor({
     }
     runSpeakerAction(
       speakerId,
-      () =>
+      revision =>
         createManualSpeakerObservation(sessionId, {
+          revision,
           localSpeakerId: speakerId,
           displayName,
           observationId: suggestion?.observation_id,
@@ -368,7 +374,7 @@ export default function SpeakerNameEditor({
   };
 
   const handleAssignExistingProfile = (speakerId: string, suggestion?: SpeakerObservation) => {
-    if (!sessionId || !rememberSpeakers) {
+    if (!sessionId || (!rememberSpeakers && !manualLink)) {
       return;
     }
     const profileId = profileTargets[speakerId];
@@ -378,8 +384,9 @@ export default function SpeakerNameEditor({
     }
     runSpeakerAction(
       speakerId,
-      () =>
+      revision =>
         createManualSpeakerObservation(sessionId, {
+          revision,
           localSpeakerId: speakerId,
           profileId,
           observationId: suggestion?.observation_id,
@@ -555,6 +562,14 @@ export default function SpeakerNameEditor({
               ? 'Die hier eingegebenen Namen gelten für diese Sitzung. Dauerhafte Profile können Sie ausdrücklich zuordnen oder speichern.'
               : 'Dauerhafte Sprecherprofile sind ausgeschaltet.'}
           </p>
+          {!rememberSpeakers && sessionId && (
+            <div className="space-y-2 text-sm text-gray-700">
+              <p>Bei einer manuellen Zuordnung wird nur die ausgewählte Stimme für das Profil gespeichert. Andere Sprecher erhalten keine Vorschläge.</p>
+              {!manualLink && <button type="button" className="rounded border px-3 py-2" onClick={() => setManualLink(true)}>
+                Profil manuell zuordnen
+              </button>}
+            </div>
+          )}
 
           {sessionId && reviewStatus === 'loading' && (
             <div className="text-sm text-gray-600">Sprecherprofile werden geladen...</div>
@@ -657,7 +672,7 @@ export default function SpeakerNameEditor({
                   )}
                 </div>
 
-                {rememberSpeakers && (
+                {(rememberSpeakers || manualLink) && (
                   <div className="pl-0 sm:pl-36 space-y-2">
                     {suggestion ? (
                       <div className="rounded-md border border-yellow-200 bg-yellow-50 p-3">

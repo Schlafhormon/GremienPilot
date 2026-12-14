@@ -985,6 +985,7 @@ export async function listSpeakerMatchDiagnostics(
 }
 
 export interface ConfirmSpeakerObservationOptions {
+  revision?: number;
   profileId?: string | null;
   confidence?: number | null;
 }
@@ -1003,11 +1004,13 @@ export async function confirmSpeakerObservation(
       },
       body: JSON.stringify({
         profile_id: options.profileId,
+        revision: options.revision,
         confidence: options.confidence,
       }),
     }
   );
 
+  if (response.status === 409) throw new SessionConflictError('Sitzung vor der Bestätigung geändert. Bitte neu laden.');
   if (!response.ok) {
     throw await readApiError(response, "Fehler beim Bestätigen der Sprecher-Erkennung");
   }
@@ -1052,6 +1055,7 @@ export async function unassignSpeakerObservation(
 }
 
 export interface ManualSpeakerObservationPayload {
+  revision?: number;
   localSpeakerId: string;
   profileId?: string | null;
   displayName?: string | null;
@@ -1073,6 +1077,7 @@ export async function createManualSpeakerObservation(
       },
       body: JSON.stringify({
         local_speaker_id: payload.localSpeakerId,
+        revision: payload.revision,
         profile_id: payload.profileId,
         display_name: payload.displayName,
         scope: payload.scope,
@@ -1082,6 +1087,7 @@ export async function createManualSpeakerObservation(
     }
   );
 
+  if (response.status === 409) throw new SessionConflictError('Sitzung vor der Zuordnung geändert. Bitte neu laden.');
   if (!response.ok) {
     throw await readApiError(response, "Fehler beim Speichern der Sprecher-Zuordnung");
   }

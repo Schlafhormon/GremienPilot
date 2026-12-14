@@ -26,6 +26,7 @@ const SUMMARY_SECTIONS: Array<{
 ];
 
 const CHANGE_REASON_LABELS: Record<string, string> = {
+  label_changed: 'Name oder TOP-Titel geändert. Bitte die Formulierung prüfen.',
   lines_added: 'Zeilen wurden hinzugefügt',
   lines_removed: 'Zeilen wurden entfernt',
   transcript_changed: 'Transkriptinhalt wurde geändert',

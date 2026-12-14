@@ -20,6 +20,8 @@ import {
   acceptExistingSummary,
   saveSession,
   SessionNotFoundError,
+  listSpeakerObservations,
+  confirmSpeakerObservation,
   exportProtocol,
   startPipeline,
 } from './api';
@@ -52,6 +54,9 @@ vi.mock('./api', async (importOriginal) => ({
   extractAgendaDataFromPDF: vi.fn(),
   exportProtocol: vi.fn(),
   listSpeakerProfiles: vi.fn(() => Promise.resolve([])),
+  listSpeakerObservations: vi.fn(async () => []),
+  listSpeakerMatchDiagnostics: vi.fn(async () => []),
+  confirmSpeakerObservation: vi.fn(),
   deleteSpeakerProfileEmbeddings: vi.fn(),
   archiveSpeakerProfile: vi.fn(),
 }));
@@ -738,6 +743,59 @@ describe('App pipeline flow', () => {
       summaries: { 0: 'Neu Haushalt', 1: 'Manueller Schulbau', 2: 'Alt Sport' },
       export_metadata: expect.objectContaining({ committee: 'Manuelles Gremium' }),
     })));
+  });
+
+  it.each([0.75, 0.95])('does not publish unconfirmed names from a suggestion (%s)', async confidence => {
+    const text = 'SPEAKER_00: Kosten 5 Euro. „SPEAKER_00“';
+    const result = pipelineResult({ speaker_names: { SPEAKER_00: 'SPEAKER_00' }, summaries: { 0: text } });
+    result.speaker_observations = [{ observation_id: 7, session_id: 'session-1', job_id: 'job-1',
+      local_speaker_id: 'SPEAKER_00', local_display_name: 'SPEAKER_00', confidence,
+      profile_display_name: 'Vertraulicher Name', status: 'suggested', display_name: 'Vertraulicher Name',
+      created_at: 1, updated_at: 2 }];
+    vi.mocked(getPipelineResult).mockResolvedValue(result);
+    await uploadAndStart();
+    await userEvent.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
+    expect(await screen.findByText(text)).toBeVisible();
+    expect(localStorage.getItem('active-session-draft')).not.toContain('Vertraulicher Name');
+  });
+
+  it('does not rewrite numbers, ambiguous names, months, quotations or evidence on rename', async () => {
+    const text = 'Kosten 5 Euro im Mai. „Mai“';
+    const session = pipelineResult({ tops: ['5'], speaker_names: { SPEAKER_00: 'Mai', SPEAKER_01: 'Mai' },
+      summaries: { 0: text }, summary_reviews: { 0: { source_links: [], review_warnings: [
+        { kind: 'test', severity: 'info', line_indices: [0], message: 'Mai', excerpt: 'Mai' },
+      ] } } }).session;
+    vi.mocked(loadSession).mockResolvedValue(session);
+    window.history.replaceState(null, '', '/sessions/session-1');
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: /Sprecher benennen/ }));
+    fireEvent.change(screen.getByLabelText('SPEAKER_00 lokal benennen'), { target: { value: 'Lea' } });
+    const draft = JSON.parse(localStorage.getItem('active-session-draft')!);
+    expect(draft.summaries[0]).toBe(text);
+    expect(draft.summary_reviews[0].review_warnings[0].excerpt).toBe('Mai');
+    expect(draft.summary_states[0].status).toBe('review_required');
+    expect(draft.speaker_names).toEqual({ SPEAKER_00: 'Lea', SPEAKER_01: 'Mai' });
+  });
+
+  it('uses the active session consent and synchronizes the new revision after confirming a profile', async () => {
+    const user = userEvent.setup();
+    const original = pipelineResult({ revision: 3, remember_speakers: true, speaker_names: {} }).session;
+    const observation = { observation_id: 7, session_id: 'session-1', job_id: 'job-1',
+      local_speaker_id: 'SPEAKER_00', local_display_name: 'SPEAKER_00', profile_id: 'p',
+      profile_display_name: 'Person', status: 'suggested', display_name: 'Person', created_at: 1, updated_at: 2 };
+    vi.mocked(listSpeakerObservations).mockResolvedValueOnce([observation]);
+    vi.mocked(confirmSpeakerObservation).mockResolvedValueOnce({ ...observation, status: 'confirmed' });
+    vi.mocked(loadSession).mockResolvedValueOnce(original).mockResolvedValueOnce({ ...original, revision: 4,
+      speaker_names: { SPEAKER_00: 'Person', SPEAKER_01: 'Remote' } });
+    window.history.replaceState(null, '', '/sessions/session-1');
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: /Sprecher benennen/ }));
+    await user.click(await screen.findByRole('button', { name: /Vorschlag übernehmen/ }));
+    expect(confirmSpeakerObservation).toHaveBeenCalledExactlyOnceWith('session-1', 7, { revision: 3 });
+    await waitFor(() => expect(JSON.parse(localStorage.getItem('active-session-draft')!)).toMatchObject({
+      revision: 4, speaker_names: { SPEAKER_00: 'Person', SPEAKER_01: 'Remote' },
+    }));
+    expect(localStorage.getItem('speaker-memory-opt-in')).toBe('false');
   });
 
   it('sets agenda detection from the pipeline result', async () => {
