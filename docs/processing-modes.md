@@ -1,11 +1,15 @@
 # Fast und Slow
 
-Der Schalter vor dem Upload gilt für eine einzelne Sitzung. Neue und bestehende
-Sitzungen ohne gespeicherte Auswahl verwenden `slow`. Die Auswahl liegt in SQLite
-(`sessions.processing_mode`), im Sitzungsentwurf des Browsers und in den Eingaben
-jedes gestarteten Jobs. Sie wird beim Wiederöffnen wiederhergestellt und ist während
-laufender Verarbeitung gesperrt. Neue Sitzungen starten unabhängig von der letzten
-Auswahl mit Slow.
+**Stand 14.12.2026.** Ein neues Browserprofil beginnt mit **Slow**. Der Browser
+merkt sich die ausdrücklich gewählte Einstellung für neue Sitzungen in
+`processing-preferences`. Wer **Fast** wählt, erhält also auch beim nächsten
+Start einer neuen Sitzung Fast, sofern der Browserspeicher verfügbar ist.
+Beim Öffnen einer vorhandenen Sitzung gilt deren eigener Modus. Das Öffnen
+ändert die Browserpräferenz nicht. Ältere Sitzungen ohne Auswahl erhalten Slow.
+
+Die Auswahl liegt in SQLite (`sessions.processing_mode`), im Sitzungsentwurf
+und in den Eingaben jedes gestarteten Jobs. Während laufender Verarbeitung
+ist der Schalter gesperrt.
 
 Ein späterer Wechsel steuert neue Berechnungen, einschließlich TOP-Neuzuordnung und
 selektiver Zusammenfassungen. Bestehende Texte, manuelle Änderungen und ihr ursprünglicher
@@ -19,8 +23,13 @@ Slow-PDF darf dagegen in Fast wiederverwendet werden.
 | --- | --- | --- |
 | PDF | Bilder und Text aller Seiten; Inventare, Zusammenführung, unabhängige Seiten- und Beziehungsprüfungen, gezielte Korrekturen | Textlayer bevorzugt; Seiten ohne Text als Bild; Seiten gemeinsam bis zum Kontextlimit auswerten, mehrere Inventare einmal zusammenführen; keine Audits oder Reparaturaufrufe |
 | TOP-Zuordnung | Zwei unabhängige Rekonstruktionen und Detailzuordnungen, Klärung von Abweichungen | Ein Durchlauf für Agenda, Verlauf, TOP-Status und kompakte Zuordnungsbereiche; keine unabhängige zweite Bewertung oder Klärung |
-| Gemma-LoRA-Zusammenfassung | LoRA-Text, zwei unabhängige Inhaltsprüfungen pro Teil gegen dessen vollständiges Originaltranskript; Hinweise separat, keine Neufassung | Nur LoRA-Generierungen; alle Teiltexte als ungeprüften Entwurf erhalten |
-| Andere Zusammenfassungsprofile | Zwei Inventare, Entwurfsprüfung, Konsolidierung, zwei Abschlussprüfungen und begrenzte Korrekturen | Eine Generierung pro passendem Quellblock; höchstens eine Konsolidierung, sofern sie ins Kontextbudget passt; sonst alle Blockergebnisse erhalten |
+| Gemma-Protokolltext | Im gewählten Stil zwei unabhängige Inhaltsprüfungen pro Teil gegen dessen vollständiges Originaltranskript. Hinweise bleiben separat, der Entwurf bleibt unverändert. | Alle Teiltexte im gewählten Stil als ungeprüften Entwurf erhalten |
+| Strukturierte Zusammenfassung | Zwei Inventare, Entwurfsprüfung, Konsolidierung, zwei Abschlussprüfungen und begrenzte Korrekturen | Eine Generierung pro passendem Quellblock, höchstens eine Konsolidierung, sofern sie ins Kontextbudget passt. Sonst bleiben alle Blockergebnisse erhalten. |
+
+Der Modus bestimmt den Prüfumfang. Die [Stilwahl](llm-configuration.md#aufgaben-und-prompts)
+bestimmt die Form des Protokolls. Beim lokalen Gemma-Profil stehen der feste
+Landtags-Stil mit LoRA und ein eigener Stil ohne LoRA zur Wahl. Bei einem
+strukturierten Profil gelten dessen JSON-Schema und Prompt.
 
 Fast verwendet einen Versuch pro fachlichem Modellauftrag; ungültige Antworten
 werden nicht durch weitere fachliche Reparaturaufrufe korrigiert. Begrenzte
@@ -44,9 +53,9 @@ werden; die automatisierten Tests verwenden synthetische Quellen und Modellantwo
   `processing_mode`, Standard `slow`.
 - `POST /api/agenda-detection`, `/api/agenda-detection/jobs`,
   `/api/assignment-suggestions` und `/api/summarize`: JSON-Feld `processing_mode`.
-- Sitzungsantworten und Verlauf enthalten `processing_mode`. Sitzungen lassen
-  sich über die bestehenden Save-Endpunkte umstellen. Alte Clients, die das Feld
-  beim Speichern auslassen, behalten die bestehende Auswahl.
+- Sitzungsantworten und Verlauf enthalten `processing_mode`. Zum Umstellen einer
+  bestehenden Sitzung den vollständigen Stand mit aktueller Revision senden.
+  Fehlt das Modusfeld, bleibt die bestehende Auswahl erhalten.
 - Zusammenfassungsjobs übernehmen den Sitzungsmodus in ihre unveränderlichen
   Eingaben; sie lesen ihn während der Ausführung nicht erneut aus der Sitzung.
 
@@ -57,9 +66,10 @@ Modus und Policyversion gehören zu den Jobversionen und zu den Modellcache-Poli
 PDF-Checkpoints trennen `fast-extraction-v1` vom geprüften `page-evidence-v3`-Vertrag.
 Die Wiederaufnahme nutzt den ursprünglichen Modus. Geänderte Code-/Policyversionen
 bleiben wie bisher ein Grund, einen neuen Job zu starten.
-Gemma verwendet `gemma4-protokoll-v3-text-review` und den separaten Textvertrag
-`gemma-prose-review-v1`; alte annotierte Ergebnisse bleiben lesbar, werden jedoch
-nicht als neuer Cache-/Checkpoint-Lauf übernommen. Absatzquellen und automatische
+Gemma verwendet die Promptversion `gemma4-protokoll-v4-styles` und den separaten
+Textvertrag `gemma-prose-review-v1`. Historische Ergebnisse, etwa aus
+`gemma4-protokoll-v3-text-review`, bleiben lesbar. Die neue Version nutzt dafür
+keine alten Checkpoints oder Cache-Einträge. Absatzquellen und automatische
 Kategorien entfallen. Fehlgeschlagene oder nicht ins Kontextbudget passende Prüfungen
 bleiben unvollständig; vorhandene Entwürfe und Hinweise werden erhalten, auch beim
 Bearbeiten und Export. Bearbeitungen entwerten den früheren Prüfstatus.

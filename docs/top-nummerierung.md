@@ -1,6 +1,6 @@
 # TOP-Nummerierung
 
-## Datenmodell und Kompatibilität
+## Datenmodell und Kompatibilität am 14.12.2026
 
 - `top_ids` (SQLite: `top_uid`) bleiben stabile Identitäten, unabhängig von
   Nummer, Titel und Reihenfolge.
@@ -16,17 +16,29 @@ Nummern werden nicht aus der Reihenfolge rekonstruiert. Manuelle Ergänzungen im
 Titelfeld ändern die ID nicht. Beginnt ein Titel selbst mit einer Zahl, empfiehlt
 sich eine eindeutige Formulierung wie `Haushalt 2026` statt `2026 Haushalt`.
 
-Die interne PDF-LLM-Antwort verwendet `number` (String oder null), `title` und
-`section` (`public`, `nonpublic` oder null). Alte String-Arrays und Standardlisten
-bleiben akzeptiert. Der PDF-Fallback kann Nummern bei exakt und eindeutig gleichem
-Titel ergänzen; enthält er mehr Einträge, wird seine Liste übernommen.
+Neue [PDF-Auswertungen](pdf-extraction.md) benötigen ein strukturiertes Objekt
+mit `items`, `pages`, `metadata` und `metadata_sources`. Jeder Eintrag enthält
+ID, Originalnummer als String oder `null`, Titel, Sitzungsteil, Art
+(`agenda` oder `heading`), Eltern-ID und Seitenquellen. Ein Modellresultat als
+einfaches String-Array oder nummerierter Fließtext ist ungültig.
+Der ältere Parameter `fallback_text` bleibt als Aufrufargument erhalten und
+ergänzt weder Nummern noch TOPs. Gespeicherte `tops`-Listen bleiben lesbar.
 
 ## Unterstützte Schreibweisen
 
 Listen: `2. Titel`, `2) Titel`, `02 Titel`, `TOP 2: Titel`, `2.1 Titel`,
 `2.1. Titel`, tiefere Hierarchien sowie `IV. Titel` und `a) Titel`.
-PDF-Abschnittsüberschriften gelten für die folgenden TOPs und sind keine eigenen
-Einträge. Unnummerierte Bullet-Unterpunkte bleiben ausgeschlossen.
+PDF-Abschnittsüberschriften bleiben im Prüfergebnis als `heading` erhalten.
+Nur `agenda`-Einträge werden in die TOP-Liste übernommen. Mehrdeutige Nummern
+und Verweise im Transkript erfordern eine fachliche Kontrolle der
+[Zuordnungsvorschläge](agenda-assignment.md).
+
+## Historische Transkriptregeln und Testergebnisse vom 17.09.2026
+
+Die folgenden Beispiele, Prüfzahlen und Grenzen beziehen sich auf die damalige
+heuristische Auswertung. Die heutige modellgestützte Zuordnung folgt dem oben
+verlinkten Verfahren. Für aktuelle Ergebnisse sind insbesondere die damaligen
+Regeln zur Zahlworterkennung und PDF-Nachbearbeitung keine Zusicherung.
 
 Explizite Transkriptverweise beginnen mit `TOP`, `Tagesordnungspunkt` oder `Punkt`,
 gefolgt von einer vollständigen Nummer oder einem deutschen Kardinalzahlwort
@@ -34,7 +46,7 @@ von null bis neunundneunzig, einschließlich `ue`/`oe`/`ss`-Umschriften.
 Zahlwörter werden als arabische Zahlen angezeigt; geschriebene Nummern behalten
 führende Nullen.
 
-## Mehrdeutigkeit und Grenzen
+### Mehrdeutigkeit und Grenzen
 
 `TOP 2` trifft weder `2.1` noch `2.2`. Wiederholte Nummern benötigen einen
 eindeutigen Abschnittsbezug in derselben Äußerung. „Nichtöffentlich“,
@@ -58,7 +70,7 @@ Zahlwörter ab hundert und Dialektformen (`zwo`). Numerische Sonderformen werden
 nicht auf die führende Zahl verkürzt. Inhaltsabgleich und manuelle Zuordnung
 bleiben verfügbar.
 
-## Verifikation
+### Verifikation
 
 - Backend: **340 Tests bestanden**, zwei wegen fehlender optionaler PDF-Datei
   übersprungen. Abgedeckt sind auch ein erzeugtes PDF, API-/SQLite-Rundreisen,

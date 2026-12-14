@@ -1,6 +1,7 @@
 # Modellgestützte Agenda und Transkriptzuordnung
 
-Die folgenden Prüfabläufe beschreiben **Slow**, den Standardmodus. **Fast** nutzt
+**Stand 14.12.2026.** Die folgenden Prüfabläufe beschreiben **Slow**, die
+Voreinstellung eines neuen Browserprofils. **Fast** nutzt
 einen verkürzten Ablauf ohne unabhängige Inhaltsprüfung; Unterschiede und
 Ergebnisstatus stehen unter [Verarbeitungsmodi](processing-modes.md).
 
@@ -112,10 +113,12 @@ Modelldurchgänge reduzieren dieses Risiko, beweisen aber keine Richtigkeit.
 Originalbelege und `review_status`. Mehrere IDs bedeuten gemeinsame Beratung.
 Die bisherige skalare `assignments`-Liste bildet nur Einzelzuordnungen ab;
 gemeinsame Beratungen erhalten dort `null` und keinen willkürlichen Einzel-TOP.
-Die Oberfläche zeigt die vollständigen Entscheidungen gesondert. Bestehende
-Einzel-TOP-Zusammenfassungen verwenden Mehrfachvorschläge noch nicht; der Job
-weist darauf ausdrücklich hin. Übernahme
-von Einzelvorschlägen bleibt eine explizite Nutzeraktion.
+Die Oberfläche zeigt die vollständigen Entscheidungen gesondert. Enthält eine
+Zeile die TOP-IDs A und B, fließt sie genau einmal in die Zusammenfassung von A
+und einmal in die von B ein. Maßgeblich sind die stabilen Zeilen- und TOP-IDs
+mit ihren unveränderten Quellen. Eine manuelle Einzelzuordnung zu A hat Vorrang.
+Die Zeile entfällt dann als Quelle für B. Die Übernahme einzelner Vorschläge
+bleibt eine ausdrückliche Nutzeraktion.
 
 `llm.agenda_states`, `reconstructions`, `processing_complete`, `review_complete`
 und `review_required` ergänzen die bestehende API. Sie werden im vorhandenen

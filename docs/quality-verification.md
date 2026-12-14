@@ -1,10 +1,21 @@
 # Quellengebundene Qualitätsprüfung
 
-Die folgenden Prüfabläufe beschreiben **Slow**, den Standardmodus. **Fast** nutzt
+**Stand 14.12.2026.** Die folgenden Prüfabläufe beschreiben **Slow**, die
+Voreinstellung eines neuen Browserprofils. **Fast** nutzt
 einen verkürzten Ablauf ohne unabhängige Inhaltsprüfung; Unterschiede und
 Ergebnisstatus stehen unter [Verarbeitungsmodi](processing-modes.md).
 
-## Verbindlicher Ablauf
+## Gemma-Protokolltext
+
+Im Landtags-Stil (`gemma4-lora`) liefert der Adapter den Entwurf nach festem
+Prompt. Im eigenen Stil (`gemma4-custom`) verwendet das Basismodell die
+persönlichen Stilvorgaben. In beiden Fällen prüfen zwei unabhängige Aufrufe
+jeden Teil gegen das zugehörige vollständige Originaltranskript. Hinweise
+erscheinen getrennt vom unveränderten Text. Einzelne Absätze erhalten keine
+automatischen Kategorien oder Quellenlisten. Details stehen in der
+[Modellkonfiguration](llm-configuration.md#aufgaben-und-prompts).
+
+## Strukturierte Zusammenfassung (`structured`)
 
 `summary_grounding.py` ersetzt Stichwortfilter, Ähnlichkeitssuche und fachliche Python-Korrekturen. Jede Notiz enthält Kategorie, zeitliche Rolle (`current`, `proposal`, `retrospective`, `quoted_prior`, `unclear`) sowie originale Quellen-IDs und exakte Zitate. Die bisherigen Text- und Listenfelder sowie API-Endpunkte bleiben erhalten; Belege und Prüfmetadaten sind zusätzliche Felder.
 
@@ -18,7 +29,7 @@ Die Unabhängigkeit bezeichnet getrennte, beim Inventar blinde Aufrufe desselben
 
 Die Modellaufrufe müssen vollständige Quellen-/Notiz-ID-Listen zurückgeben. Python prüft Schema, exakte Zitate, Referenzen, lückenlose Zeichenabdeckung und Revisionen. Eine technische Lücke, ein fehlender Prüfschritt oder Kontextüberschreitung bricht die Verarbeitung ab; kein unstrukturierter Ersatztext wird als erfolgreiches Ergebnis veröffentlicht. Erfolgreiche Teilschritte bleiben fortsetzbar. Fachlich unaufgelöste Fragen und technische Fehler haben unterschiedliche Jobzustände.
 
-## Kontext und Konfiguration
+### Kontext und Konfiguration für das strukturierte Profil
 
 Alle Phasen erben Modell, Provider, Thinking, Zeitlimits und Kontext aus `llm_config.py`. `SUMMARY_OUTPUT_TOKENS=4096`, `SUMMARY_MODEL_ATTEMPTS=2`, `SUMMARY_RECONCILIATION_ROUNDS=2` steuern Ausgabe, Schema-Reparaturen und fachliche Folgeprüfung. `LLM_CHUNK_CHARS` begrenzt die anfängliche Quellenzerlegung. Die alten `LLM_SUMMARY_*`-Schalter, `LLM_STRUCTURED_FALLBACK` und `LLM_REPAIR_SPLIT_DEPTH` haben keine Wirkung mehr auf Zusammenfassungen; Pflichtprüfungen lassen sich damit nicht abschalten.
 
@@ -26,7 +37,14 @@ Originalquellen werden über mehrere Aufrufe vollständig gelesen. Sämtliche En
 
 Modellantworten und Schritte sind an tatsächliches Modell, Digest/Revision, Prompt, Schema, Quellen und Prüfkonfiguration gebunden. Eine Browserüberschreibung wird sichtbar angezeigt und in Jobs berücksichtigt. Eine geänderte Konfiguration beendet alte Jobs technisch erfolglos; eine neue Verarbeitung ist nötig. Externe Provider müssen für eine sichere Wiederaufnahme eine unveränderliche `LLM_MODEL_REVISION` anbieten. Ohne sie gibt es keine vertrauenswürdige Wiederaufnahme persistierter Modellschritte.
 
-Gemeinsam mehreren TOPs zugeordnete Originalbeiträge fließen in alle betroffenen Zusammenfassungen ein. Manuelle Einzelzuordnungen haben Vorrang. Die gespeicherten Originalzeilenindizes ermöglichen Quellenzugriff im Frontend. Änderungen an Quelltext, Sprecher, Zeit, Zuordnung, Titel oder Ergebnis dürfen laufende Berechnungen nicht über eine konkurrierende manuelle Fassung schreiben.
+## Gemeinsame Quellen und Korrekturen
+
+Gemeinsam mehreren TOPs zugeordnete Originalbeiträge fließen genau einmal je
+beteiligtem TOP in die jeweilige Zusammenfassung ein. Manuelle Einzelzuordnungen
+haben Vorrang. Stabile Zeilen- und TOP-IDs ermöglichen den Quellenzugriff auch
+nach einer Verschiebung. Änderungen an Quelltext, Sprecher, Zeit, Zuordnung,
+Titel oder Ergebnis dürfen laufende Berechnungen nicht über eine konkurrierende
+manuelle Fassung schreiben.
 
 Bestehende/manuelle Texte bleiben erhalten. Eine fachliche Übernahme durch einen Menschen ist kein neuer automatischer Prüfnachweis. Veränderte Texte/Quellen erben keine gültigen Modellbelege. Export bleibt eine Formatierung vorhandener Kategorien: er entscheidet nicht selbst über fachliche Einordnung und erhält Unsicherheiten und konkrete Prüffragen in TXT, DOCX und PDF.
 

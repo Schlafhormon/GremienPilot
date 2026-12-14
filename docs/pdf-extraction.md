@@ -1,6 +1,7 @@
 # Modellgestützte PDF-Auswertung
 
-Die folgenden Prüfabläufe beschreiben **Slow**, den Standardmodus. **Fast** nutzt
+**Stand 14.12.2026.** Die folgenden Prüfabläufe beschreiben **Slow**, die
+Voreinstellung eines neuen Browserprofils. **Fast** nutzt
 einen verkürzten Ablauf ohne unabhängige Inhaltsprüfung; Unterschiede und
 Ergebnisstatus stehen unter [Verarbeitungsmodi](processing-modes.md).
 
