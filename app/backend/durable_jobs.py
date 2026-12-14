@@ -581,5 +581,5 @@ if __name__ == '__main__':
     parser.add_argument('--cleanup-documents', action='store_true', required=True)
     parser.add_argument('--apply', action='store_true', help='Delete eligible files; default is dry-run')
     args = parser.parse_args()
-    persistence.init_db()
-    print(json.dumps(cleanup_documents(dry_run=not args.apply), indent=2))
+    with ProcessLock(), persistence.maintenance_database(apply=args.apply):
+        print(json.dumps(cleanup_documents(dry_run=not args.apply), indent=2))

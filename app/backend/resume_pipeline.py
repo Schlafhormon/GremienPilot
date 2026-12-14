@@ -7,7 +7,6 @@ remain recorded; ordinary worker version checks are never disabled. With
 """
 import argparse
 import json
-import sqlite3
 import time
 import uuid
 from copy import deepcopy
@@ -23,7 +22,7 @@ def recover_fast_draft(job_id, *, apply=False):
     from llm_transport import model_fingerprint
     from processing_mode import processing_scope
 
-    with durable.ProcessLock():
+    with durable.ProcessLock(), persistence.maintenance_database(apply=apply) as backup:
         job = durable.load(job_id)
         pipeline = persistence.load_pipeline_job(job_id)
         if (not job or not pipeline or job['kind'] != 'pipeline' or job['state'] != 'failed'
@@ -75,10 +74,6 @@ def recover_fast_draft(job_id, *, apply=False):
                       retained_steps=len(retained), changed_code=sorted(changed), applied=apply)
         if not apply:
             return report
-        backup = persistence.get_db_path().parent / 'backups' / ('fast-draft-resume-' + child_id + '.sqlite3')
-        backup.parent.mkdir(exist_ok=True)
-        with persistence.connect() as source, sqlite3.connect(backup) as target:
-            source.backup(target, pages=128, sleep=.02)
             if target.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise ValueError('Backup integrity failed')
         session_id = str(uuid.uuid5(uuid.UUID(child_id), 'session'))
@@ -127,8 +122,7 @@ def resume_sources(job_id, *, apply=False, reconstruction=False):
     from llm_config import get_llm_config
     from llm_transport import model_fingerprint
     import extract_tops as pdf
-    with durable.ProcessLock():
-        persistence.init_db()
+    with durable.ProcessLock(), persistence.maintenance_database(apply=apply) as backup:
         job = durable.load(job_id)
         pipeline = persistence.load_pipeline_job(job_id)
         if not job or not pipeline or job['kind'] != 'pipeline' or job['state'] != 'failed':
@@ -243,10 +237,6 @@ def resume_sources(job_id, *, apply=False, reconstruction=False):
             changed_code=sorted(changed), applied=apply)
         if not apply:
             return report
-        backup = persistence.get_db_path().parent/'backups'/('graded-resume-'+str(uuid.uuid4())+'.sqlite3')
-        backup.parent.mkdir(exist_ok=True)
-        with persistence.connect() as source, sqlite3.connect(backup) as target:
-            source.backup(target,pages=128,sleep=.02)
             if target.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                 raise ValueError('Backup integrity failed')
         session_id = str(uuid.uuid5(uuid.UUID(child_id), 'session'))
@@ -322,8 +312,7 @@ def validate_versions(old, new, *, pdf_contract=False):
 
 
 def resume(job_id, *, apply=False, fork_session=False, pdf_contract=False):
-    with durable.ProcessLock():
-        persistence.init_db()
+    with durable.ProcessLock(), persistence.maintenance_database(apply=apply) as backup:
         job = durable.load(job_id)
         if not job or job['kind'] != 'pipeline' or job['state'] not in {'queued', 'running', 'retry_wait', 'failed'}:
             raise ValueError('Expected an interrupted pipeline, not a cancelled or completed job')
@@ -373,10 +362,6 @@ def resume(job_id, *, apply=False, fork_session=False, pdf_contract=False):
                       fork_session=fork_session, applied=apply)
         if not apply:
             return report
-        backup = persistence.get_db_path().parent / 'backups' / ('pdf-resume-' + str(uuid.uuid4()) + '.sqlite3')
-        backup.parent.mkdir(exist_ok=True)
-        with persistence.connect() as source, sqlite3.connect(backup) as dest:
-            source.backup(dest)
         now = time.time()
         payload = dict(job['payload'], versions=versions)
         session_id = pipeline['session_id']

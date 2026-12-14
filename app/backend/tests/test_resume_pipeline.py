@@ -269,3 +269,27 @@ def test_bounded_resume_rejects_incompatible_or_corrupt_checkpoints(reconstructi
             db.execute('UPDATE durable_jobs SET payload=? WHERE job_id=?', (json.dumps(job['payload']), reconstruction_job))
     with pytest.raises(ValueError):
         resume_pipeline.resume_sources(reconstruction_job, reconstruction=True, apply=True)
+
+
+@pytest.mark.parametrize("operation", ["resume", "sources", "documents"])
+def test_operator_preview_preserves_old_schema_even_on_failure(interrupted, operation):
+    with persistence.connect() as db:
+        db.execute("ALTER TABLE transcription_jobs ADD COLUMN telemetry_json TEXT")
+        db.execute("INSERT INTO transcription_jobs(job_id,status,progress,message,created_at,updated_at,telemetry_json) VALUES ('rec', 'completed',100,'ok',1,1,'keep')")
+        journal = db.execute("PRAGMA journal_mode").fetchone()[0]
+    if operation == "documents":
+        with jobs.ProcessLock(), persistence.maintenance_database(apply=False):
+            assert jobs.cleanup_documents() == []
+    else:
+        func = resume_pipeline.resume if operation == "resume" else resume_pipeline.resume_sources
+        with pytest.raises(ValueError):
+            func("missing")
+        if operation == "resume":
+            assert func("job")["applied"] is False
+    with persistence.connect() as db:
+        assert db.execute("SELECT telemetry_json FROM transcription_jobs").fetchone()[0] == "keep"
+        assert db.execute("PRAGMA journal_mode").fetchone()[0] == journal
+    import sqlite3
+    with jobs.ProcessLock(), persistence.maintenance_database(apply=True) as backup:
+        with sqlite3.connect(backup) as original:
+            assert original.execute("SELECT telemetry_json FROM transcription_jobs").fetchone()[0] == "keep"

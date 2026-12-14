@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
+import tempfile
 import json
 import os
 import sqlite3
@@ -27,17 +30,44 @@ class SessionConflictError(RuntimeError):
         )
 
 
+_maintenance_path = ContextVar("maintenance_path", default=None)
+
+
 def get_db_path() -> Path:
-    return Path(os.environ.get("PERSISTENCE_DB_PATH", str(DEFAULT_DB_PATH)))
+    return _maintenance_path.get() or Path(os.environ.get("PERSISTENCE_DB_PATH", str(DEFAULT_DB_PATH)))
 
 
-def connect(db_path: Path | None = None, *, timeout: float = 5) -> sqlite3.Connection:
+@contextmanager
+def connect(db_path: Path | None = None, *, timeout: float = 5):
     path = db_path or get_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path, timeout=timeout)
-    connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA foreign_keys = ON")
-    return connection
+    with closing(sqlite3.connect(path, timeout=timeout)) as connection, connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        yield connection
+
+
+@contextmanager
+def maintenance_database(*, apply):
+    """Call under ProcessLock. Never migrate the only copy of an operator's DB."""
+    original = get_db_path().resolve()
+    if not original.is_file():
+        raise FileNotFoundError(original)
+    with tempfile.TemporaryDirectory() as temporary:
+        if apply:
+            destination = original.parent / "backups" / f"before-maintenance-{uuid.uuid4()}.sqlite3"
+            destination.parent.mkdir(exist_ok=True)
+        else:
+            destination = Path(temporary) / "preview.sqlite3"
+        with closing(sqlite3.connect(original.as_uri() + "?mode=ro", uri=True)) as source, \
+                closing(sqlite3.connect(destination)) as target:
+            source.backup(target, pages=128, sleep=.02)
+        token = _maintenance_path.set(original if apply else destination)
+        try:
+            init_db()
+            yield destination if apply else None
+        finally:
+            _maintenance_path.reset(token)
 
 
 def init_db(db_path: Path | None = None) -> None:
