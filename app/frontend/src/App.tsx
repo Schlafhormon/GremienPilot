@@ -340,11 +340,11 @@ export default function App() {
   const agendaInputKey = JSON.stringify(agendaSource(tops, topIds, transcript));
   useEffect(() => {
     agendaInputEpochRef.current += 1;
-    agendaAbortRef.current?.abort();
+    agendaAbortRef.current?.abort('detach');
   }, [agendaInputKey, enforceTopOrder, route.view, route.sessionId]);
   useEffect(() => {
     pdfRequestRef.current += 1;
-    pdfAbortRef.current?.abort();
+    pdfAbortRef.current?.abort('detach');
   }, [route.view, route.sessionId]);
   const [agendaDetectionError, setAgendaDetectionError] = useState<string | null>(null);
   const [summaries, setSummaries] = useState<Record<number, string>>({});
@@ -711,7 +711,7 @@ export default function App() {
     const preferences = readProcessingPreferences();
     pipelineRequestRef.current += 1;
     pdfRequestRef.current += 1;
-    pdfAbortRef.current?.abort();
+    pdfAbortRef.current?.abort('detach');
     setIsExtractingPdf(false);
     setPdfJob(null);
     setPdfCandidate(null);
@@ -1435,7 +1435,7 @@ export default function App() {
   };
 
   const handleDetectAgenda = useCallback(async (fresh = true, resume?: ModelJob) => {
-    agendaAbortRef.current?.abort();
+    agendaAbortRef.current?.abort('detach');
     const controller = new AbortController();
     agendaAbortRef.current = controller;
     const requestId = ++agendaRequestRef.current;
@@ -1489,6 +1489,7 @@ export default function App() {
       setAgendaProposals(proposals);
     } catch (error) {
       if (requestId === agendaRequestRef.current) {
+        if (controller.signal.reason === 'detach') return;
         if (error instanceof Error && error.message === 'Verarbeitung abgebrochen') setAgendaJob(job => job ? { ...job, state: 'cancelled' } : null);
         setAgendaDetectionError(error instanceof Error ? error.message : "Erkennung fehlgeschlagen");
       }
@@ -1528,7 +1529,7 @@ export default function App() {
   }, [sessionId, llmSettings.model, processingMode]);
 
   useEffect(() => {
-    if (isLoadingRouteSession || !sessionId) return;
+    if (isLoadingRouteSession || !sessionId || route.view !== 'editor' || route.sessionId !== sessionId) return;
     if (restoredAgendaJob) {
       setRestoredAgendaJob(null);
       void handleDetectAgenda(true, restoredAgendaJob);
@@ -1537,7 +1538,7 @@ export default function App() {
       setRestoredPdfJob(null);
       void handleExtractPdf(restoredPdfJob);
     }
-  }, [isLoadingRouteSession, sessionId, restoredAgendaJob, restoredPdfJob, handleDetectAgenda, handleExtractPdf]);
+  }, [isLoadingRouteSession, sessionId, route.view, route.sessionId, restoredAgendaJob, restoredPdfJob, handleDetectAgenda, handleExtractPdf]);
 
   const handleTranscriptStructureChange = () => {
     setAgendaDetectionError(null);

@@ -792,6 +792,23 @@ describe('explicit agenda LLM policy', () => {
 
 
 describe('durable model jobs', () => {
+  it.each(['agenda', 'pdf'])('detaches from a running %s job on navigation and resumes the same ID', async kind => {
+    let finish!: (value: Response) => void;
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValue(Response.json({ state: 'completed', result: { tops: ['A'] } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const status = vi.fn();
+    const pending = pollModelJob(kind, controller.signal, status);
+    controller.abort('detach');
+    finish(Response.json({ state: 'running' }));
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(status).not.toHaveBeenCalled();
+    await expect(pollModelJob(kind)).resolves.toEqual({ tops: ['A'] });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`/api/model-jobs/${kind}`, `/api/model-jobs/${kind}`]);
+  });
+
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
   it('reconnects after a backend interruption without submitting another job', async () => {
@@ -820,6 +837,7 @@ describe('durable model jobs', () => {
     expect(fetchMock).toHaveBeenLastCalledWith('/api/model-jobs/j/cancel', expect.objectContaining({ method: 'POST' }));
     resolveStatus({ ok: true, json: async () => ({ job_id: 'j', state: 'completed', result: { tops: ['late'] } }) });
     await rejected;
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/cancel'))).toHaveLength(1);
   });
 
   it('does not return technical partial results as successful', async () => {

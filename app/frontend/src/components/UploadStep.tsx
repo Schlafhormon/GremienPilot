@@ -44,7 +44,10 @@ export default function UploadStep({
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; }; // navigation must not cancel durable work
+    return () => {
+      mounted.current = false;
+      extractionAbort.current?.abort('detach');
+    };
   }, []);
   const [jobPhase, setJobPhase] = useState('');
   const [pdfJob, setPdfJob] = useState<ModelJob | null>(null);
@@ -132,7 +135,7 @@ export default function UploadStep({
 
   const extractTopsFromFile = async (file: File) => {
     if (limits && file.size > limits.max_upload_bytes) return;
-    extractionAbort.current?.abort();
+    extractionAbort.current?.abort('detach');
     const controller = new AbortController();
     extractionAbort.current = controller;
     const snapshot = currentInput.current;

@@ -722,12 +722,14 @@ export async function pollModelJob<T>(jobId: string, signal?: AbortSignal,
   onStatus?: (job: ModelJob) => void): Promise<T> {
   let cancellation: Promise<Error | null> | undefined;
   const requestCancel = () => {
+    if (signal?.reason === 'detach') return;
     cancellation ??= cancelModelJob(jobId).then(() => null, error => error as Error);
   };
   signal?.addEventListener('abort', requestCancel, { once: true });
   try {
     while (true) {
       if (signal?.aborted) {
+        if (signal.reason === 'detach') throw new DOMException('Statusabfrage beendet', 'AbortError');
         requestCancel();
         const error = await cancellation;
         throw error || new Error('Verarbeitung abgebrochen');
@@ -736,13 +738,14 @@ export async function pollModelJob<T>(jobId: string, signal?: AbortSignal,
       try {
         job = await getModelJob(jobId);
       } catch (error) {
+        if (signal?.aborted) continue;
         if (error instanceof ModelJobStatusError && error.status >= 400 && error.status < 500 && error.status !== 429) throw error;
         // Reconnect to the existing job; never resubmit model work on a polling failure.
         await new Promise(resolve => setTimeout(resolve, 2000));
         continue;
       }
-      onStatus?.(job);
       if (signal?.aborted) continue;
+      onStatus?.(job);
       if (['completed', 'review_required'].includes(job.state) && job.result != null) return job.result as T;
       if (['failed', 'cancelled', 'superseded', 'review_required'].includes(job.state)) {
           const result = job.result as { llm?: { failure_reasons?: string[] }; warnings?: string[] } | null;

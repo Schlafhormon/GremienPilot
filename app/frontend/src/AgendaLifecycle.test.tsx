@@ -8,6 +8,7 @@ import type { AgendaDetectionRequest, AgendaDetectionResponse, SessionResponse, 
 
 vi.mock('./api', async (importOriginal) => ({
   ...await importOriginal<typeof import('./api')>(),
+  listSessions: vi.fn(async () => ({ items: [], total: 0 })),
   checkBackendHealth: vi.fn(), loadSession: vi.fn(), saveSession: vi.fn(),
   getServerCapabilities: vi.fn(async () => ({ gemma_prose: true, gemma_system_prompt: null,
     max_upload_bytes: 4096, max_request_bytes: 16384 })),
@@ -87,6 +88,30 @@ beforeEach(() => {
 });
 
 describe('agenda proposals across real editor state transitions', () => {
+  it.each(['agenda', 'pdf'])('detaches and resumes the same %s job via history', async kind => {
+    stored.processing_mode = 'fast';
+    stored.has_pdf_source = true;
+    const job = { job_id: kind + '-1', kind, state: 'running' as const };
+    if (kind === 'agenda') stored.latest_agenda_job = job;
+    else stored.latest_pdf_job = job;
+    vi.mocked(pollModelJob).mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(kind === 'pdf' ? extractedPdf : detection({ tops: stored.tops, transcript: stored.transcript! }));
+    render(<App />);
+    await waitFor(() => expect(pollModelJob).toHaveBeenCalledTimes(1));
+    const signal = vi.mocked(pollModelJob).mock.calls[0]![1]!;
+    const navigate = (path: string) => act(() => {
+      window.history.pushState(null, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    navigate('/sessions');
+    await waitFor(() => expect(signal.reason).toBe('detach'));
+    navigate('/sessions/session-1');
+    await waitFor(() => expect(pollModelJob).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(pollModelJob).mock.calls.map(([id]) => id)).toEqual([job.job_id, job.job_id]);
+    if (kind === 'pdf') expect(await screen.findByRole('button', { name: 'TOP-Liste übernehmen' })).toBeVisible();
+    else await waitFor(() => expect(draft().agenda_proposals?.job_id).toBe(job.job_id));
+  });
+
   it('stops autosaving after server timestamp updates but still saves the next manual edit', async () => {
     stored.summary_states = { 0: { top_id: 'top-a', status: 'missing', updated_at: 1 } };
     vi.mocked(saveSession).mockImplementation(async payload => {
