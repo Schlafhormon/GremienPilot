@@ -44,6 +44,13 @@ class AgendaValidationError(ValueError):
     pass
 
 
+class RetrievalLimit(AgendaValidationError):
+    """A spent retrieval budget must not be reset by splitting the same block."""
+
+    def __init__(self):
+        super().__init__('source_request_limit')
+
+
 class IncompleteAgendaStates(AgendaValidationError):
     """Valid entries are drafts; incomplete coverage is never a checkpoint."""
     def __init__(self, states, missing, invalid):
@@ -414,7 +421,7 @@ class Workflow:
             if response['kind'] == 'result':
                 return dict(response['result'], source_ranges=[])
             if round_index == self.retrieval_rounds:
-                raise AgendaValidationError('source_request_limit')
+                raise RetrievalLimit()
             additional = {r['index'] for w in response['source_window_ids'] for r in offered[w]
                           if r['line_id'] not in available}
             requested |= additional
@@ -650,7 +657,7 @@ class Workflow:
                 return data['lines']
             additional = {i for r in data['source_ranges'] for i in range(r['start'], r['end']+1)}
             if additional <= requested or round_index == self.retrieval_rounds:
-                raise ContextBudgetError('source_request_limit')
+                raise RetrievalLimit()
             requested |= additional
             body['requested_originals'] = [self.rows[i] for i in sorted(requested)]
         raise AssertionError('unreachable')
@@ -821,7 +828,7 @@ class Workflow:
             if round_index == self.retrieval_rounds:
                 # A retrieval limit is not a context-fitting failure: never split
                 # into a new tree of model requests just to repeat retrieval.
-                raise AgendaValidationError('source_request_limit')
+                raise RetrievalLimit()
             additional = {r['index'] for w in response['source_window_ids'] for r in offered[w]
                           if r['line_id'] not in available}
             requested.update(additional)
@@ -911,8 +918,8 @@ class Workflow:
         except LLMCancelledError:
             raise
         except Exception as exc:
-            if start < end and ((isinstance(exc, ContextBudgetError) and not isinstance(exc, IncompleteResponseError))
-                                or depth < self.depth):
+            context_overflow = isinstance(exc, ContextBudgetError) and not isinstance(exc, IncompleteResponseError)
+            if start < end and not isinstance(exc, RetrievalLimit) and (context_overflow or depth < self.depth):
                 middle = (start+end)//2
                 # Context remains identical for both children; ownership alone changes.
                 return {**self.run_details(role, context, agenda, reconstruction, start, middle, opinions, depth+1),

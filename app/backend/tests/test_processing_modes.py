@@ -288,6 +288,29 @@ def test_fast_summary_preserves_long_sources_without_review(monkeypatch, summary
     assert [r['text'] for r in result.structured.verification['sources']] == lines
 
 
+@pytest.mark.parametrize('mode,phase', [('fast', 'fast_consolidate'), ('slow', 'consolidate')])
+def test_failed_consolidation_keeps_each_validated_block_once(monkeypatch, summary_model, mode, phase):
+    real_fits = summary_grounding.fits
+    def fits(messages, *args):
+        return len(json.loads(messages[1]['content']).get('source', [])) <= 2 and real_fits(messages, *args)
+    monkeypatch.setattr(summary_grounding, 'fits', fits)
+    def generate(body):
+        row = body['source'][0]
+        claim = dict(section='discussion', text=row['text'], scope='current',
+                     evidence=[dict(source_id=row['source_id'], quote=row['text'])])
+        return dict(claims=[claim], considered_source_ids=[r['source_id'] for r in body['source']])
+    summary_model.overrides.update(generate=generate, **{phase: {}})
+    lines = [f'Rat: Beratung {i}.' for i in range(9)]
+    with pytest.raises(summarize.StructuredOutputError) as raised:
+        summarize.summarize_segment('Haushalt', '\n'.join(lines), source_lines=lines, processing_mode=mode)
+    result = raised.value.partial_result
+    evidence = result.structured.evidence
+    assert [item['original_text'] for item in evidence] == [lines[i] for i in (0, 2, 4, 6, 7)]
+    assert all(item['sources'][0]['quote'] == item['original_text'] for item in evidence)
+    assert [r['text'] for r in result.structured.verification['sources']] == lines
+    assert result.llm_usage['review_required'] and not result.llm_usage['processing_complete']
+
+
 def test_mode_is_part_of_summary_cache_policy(tmp_path, monkeypatch, summary_model):
     monkeypatch.setenv('LLM_CACHE_DIR', str(tmp_path / 'cache'))
     fast = summarize.summarize_segment('Haushalt', 'Rat: Beratung.', processing_mode='fast')

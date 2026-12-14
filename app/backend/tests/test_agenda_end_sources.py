@@ -239,6 +239,30 @@ def test_retrieval_limit_is_not_a_context_error_and_repeat_requests_fail():
         work.compact_details('detail', {}, [{'top_id':'top'}], {}, 0,79)
 
 
+@pytest.mark.parametrize('compact', [True, False])
+def test_details_wrapper_does_not_restart_an_exhausted_retrieval_budget(compact):
+    request = ({'response': {'kind': 'source_request', 'source_window_ids': ['W2']}}
+               if compact else {'source_ranges': [{'start': 80, 'end': 159}], 'lines': []})
+    work, calls = workflow([request] * 160)
+    work.retrieval_rounds, work.depth, work.compact, work.failures = 0, 3, compact, {}
+    assert not work.run_details('detail', {}, [{'top_id':'top'}], {}, 0, 79)
+    assert len(calls) == 1
+    assert work.failures == {('detail', i): 'source_request_limit' for i in range(80)}
+
+
+def test_details_wrapper_still_splits_real_context_overflows():
+    from llm_transport import ContextBudgetError
+    work, _ = workflow([])
+    work.depth, work.failures = 0, {}
+    def details(role, context, agenda, reconstruction, start, end, opinions):
+        if start != end:
+            raise ContextBudgetError('context')
+        return [work.rows[start]]
+    work.details = details
+    assert list(work.run_details('detail', {}, [], {}, 0, 2)) == ['id-0', 'id-1', 'id-2']
+    assert not work.failures
+
+
 @pytest.mark.parametrize('preparation',[False,True])
 def test_source_requests_are_bounded_windows_not_the_whole_transcript(preparation):
     request={'response':{'kind':'source_request','source_window_ids':['W2','W3','W4']}}

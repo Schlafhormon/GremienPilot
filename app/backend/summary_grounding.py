@@ -221,7 +221,12 @@ class Workflow:
             if g['reference_status'] != 'exact' or g.get('questions'):
                 self.open_drafts[digest(claim)] = deepcopy(claim)
         if 'claims' in data and phase != 'blind_inventory':
-            self.latest_claims = deepcopy(data['claims'])
+            # Generation validates one disjoint source block per call. Only a
+            # successful whole-draft consolidation or reconciliation replaces it.
+            if phase == 'generate':
+                self.latest_claims.extend(deepcopy(data['claims']))
+            else:
+                self.latest_claims = deepcopy(data['claims'])
             self.partial_rows.update({r['source_id']: r for r in originals})
         durable.artifact(step, 'draft_diagnostics', data)
         self.usage.setdefault('completed_checks', []).append({'phase': phase, 'input_sha256': digest(body)})
