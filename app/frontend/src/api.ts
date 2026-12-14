@@ -200,6 +200,7 @@ export async function startPipeline(
   }
   if (options.sessionId) {
     formData.append("session_id", options.sessionId);
+    if (options.revision != null) formData.append("revision", String(options.revision));
   }
 
   const knownTops = (options.tops ?? []).map((top) => top.trim()).filter(Boolean);

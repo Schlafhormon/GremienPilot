@@ -126,6 +126,7 @@ export interface PipelineJob {
 }
 
 export interface PipelineStartOptions {
+  revision?: number | null;
   summaryStyle?: SummaryStyle;
   customSummaryPrompt?: string;
   enforceTopOrder?: boolean;

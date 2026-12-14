@@ -394,6 +394,7 @@ describe('App pipeline flow', () => {
         expect.any(File),
         expect.objectContaining({
           sessionId: 'session-1',
+          revision: 1,
           tops: [],
           pdfFile: null,
           model: expect.any(String),

@@ -1191,6 +1191,7 @@ export default function App() {
       const pipeline = await apiStartPipeline(audioFile, {
         processingMode, enforceTopOrder,
         sessionId: activeSessionId,
+        revision: preparedRevision,
         tops: submittedTops,
         pdfFile,
         pdfSourceJobId: pdfExtraction?.document?.job_id,
