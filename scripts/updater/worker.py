@@ -1,4 +1,5 @@
 """Handle one self-update request. Only the local Git/Compose installation selects code and services."""
+import base64
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -16,6 +17,7 @@ STATE = Path("/updates")
 JOURNAL = Path("/var/lib/gremienpilot-updater/deployment.json")
 SERVICES = ("llama", "backend", "web")
 REVISION = "org.opencontainers.image.revision"
+SEPARATE_SERVICES = " Gateway und Updater werden separat über das Setup aktualisiert."
 GITHUB = re.compile(
     r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
     r"([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+?)(?:\.git)?/?\Z", re.I)
@@ -109,6 +111,34 @@ def daemon_path(path):
     return path
 
 
+def pin_llama_entrypoint(spec, live):
+    """Keep the running script even after a manual pull changed its bind source."""
+    volumes = spec.get("volumes", [])
+    mount = next((item for item in volumes if item["target"] == "/llama-entrypoint.sh"), None)
+    if not mount:
+        return
+    entrypoint = live["Config"].get("Entrypoint") or spec.get("entrypoint") or []
+    if (mount["type"] != "bind" or entrypoint[:2] != ["/bin/sh", "-c"]
+            or len(entrypoint) != 3 or "/tmp/entrypoint.sh" not in entrypoint[2]):
+        raise UpdateError("Das Startskript von llama.cpp kann nicht versionsfest gesichert werden.")
+    # The standard launcher copies the LF-normalized script into the container
+    # once at startup. Never fall back to a possibly newer file in the checkout.
+    encoded = command(["docker", "exec", live["Id"], "base64", "/tmp/entrypoint.sh"],
+                      "Das laufende Startskript von llama.cpp konnte nicht gesichert werden.")
+    try:
+        script = base64.b64decode("".join(encoded.split()), validate=True)
+    except ValueError as exc:
+        raise UpdateError("Das Startskript von llama.cpp konnte nicht gelesen werden.") from exc
+    if not script.strip() or b"\x00" in script or len(script) > 65536:
+        raise UpdateError("Das laufende Startskript von llama.cpp ist ungültig.")
+    volumes.remove(mount)
+    # Keep shell variables and quoting out of Compose interpolation. The old
+    # image has already proved that it provides base64 and /bin/sh.
+    payload = base64.b64encode(script).decode("ascii")
+    spec["entrypoint"] = ["/bin/sh", "-c",
+        f"printf '%s' '{payload}' | base64 -d > /tmp/entrypoint.sh && exec /bin/sh /tmp/entrypoint.sh"]
+
+
 def project_files(labels, key, option):
     base = labels["com.docker.compose.project.working_dir"]
     path_type = PureWindowsPath if PureWindowsPath(base).drive else PurePosixPath
@@ -170,6 +200,8 @@ class Installation:
         for name in SERVICES:
             spec = cfg["services"][name]
             live = self.container(name)
+            if name == "llama":
+                pin_llama_entrypoint(spec, live)
             actual = dict(item.split("=", 1) for item in live["Config"]["Env"] if "=" in item)
             env = {k: actual[k] for k, v in spec.get("environment", {}).items() if k in actual and actual[k] != v}
             changes = {"environment": env}
@@ -280,13 +312,16 @@ def load_journal():
     return None
 
 
-def running_revision(install, head, target):
-    revisions = []
+def running_revision(install):
+    """Only matching full image labels establish one installed application revision."""
+    revisions = set()
     for service in ("backend", "web"):
         labels = install.container(service)["Config"].get("Labels") or {}
         sha = labels.get(REVISION, "")
-        revisions.append(sha if re.fullmatch(r"[a-f0-9]{40}", sha or "") else head)
-    return next((sha for sha in revisions if sha != target), target)
+        if not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{40}", sha):
+            return None
+        revisions.add(sha)
+    return revisions.pop() if len(revisions) == 1 else None
 
 
 def refresh_runtime(spec, progress):
@@ -347,13 +382,17 @@ def handle(request):
         branch, head, target, registry_repo = revisions(install.windows)
         if journal and journal["branch"] != branch:
             raise UpdateError("Ein unvollständiges Update gehört zu einem anderen Branch.")
-        current = journal["previous"] if journal else running_revision(install, head, target)
+        current = journal["previous"] if journal else running_revision(install)
         if not apply:
             if journal or head != target or current != target:
-                publish("available", "Eine Aktualisierung ist verfügbar." if not journal else
-                        "Die Installation wurde nicht abgeschlossen. Die Aktualisierung kann erneut gestartet werden.")
+                message = "Eine Aktualisierung ist verfügbar."
+                if journal:
+                    message = "Die Installation wurde nicht abgeschlossen. Die Aktualisierung kann erneut gestartet werden."
+                elif not current:
+                    message = "Die Image-Versionen fehlen oder weichen ab. Die Zielversion kann installiert werden."
+                publish("available", message + SEPARATE_SERVICES)
             else:
-                publish("current", "Die installierte Version ist aktuell.")
+                publish("current", "Backend und Webanwendung sind aktuell." + SEPARATE_SERVICES)
             return
         if target != request["target"]:
             raise UpdateError("Der GitHub-Branch hat sich geändert. Bitte erneut nach Updates suchen.")
@@ -389,6 +428,8 @@ def handle(request):
         atomic(JOURNAL, journal, 0o600)
         try:
             install.start(cfg)
+            if running_revision(install) != target:
+                raise UpdateError("Die gestarteten Images bestätigen die gewählte Version nicht.")
         except UpdateError as startup:
             progress("Der Start ist fehlgeschlagen. Die bisherige Version wird wiederhergestellt.")
             rollback(install, journal)
@@ -397,7 +438,7 @@ def handle(request):
             command(["docker", "tag", image, alias], "Der lokale Compose-Image-Name konnte nicht aktualisiert werden.")
         current = target
         JOURNAL.unlink()
-        publish("succeeded", "Die Aktualisierung ist abgeschlossen. Die Dienste sind betriebsbereit.")
+        publish("succeeded", "Backend und Webanwendung sind aktualisiert und bereit." + SEPARATE_SERVICES)
     except UpdateError as exc:
         publish("failed", str(exc))
     finally:

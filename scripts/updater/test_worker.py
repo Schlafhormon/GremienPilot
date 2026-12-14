@@ -1,5 +1,8 @@
+import base64
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -7,6 +10,8 @@ from unittest.mock import MagicMock, Mock, patch
 
 import supervisor
 import worker
+
+Installation = worker.Installation
 
 
 def git(directory, *args):
@@ -38,7 +43,7 @@ class WorkerTests(unittest.TestCase):
         locations.start()
         self.addCleanup(locations.stop)
         self.install = Mock(windows=False, project="test")
-        self.install.container.return_value = {"Config": {"Labels": {}}}
+        self.install.container.return_value = {"Config": {"Labels": {worker.REVISION: self.old}}}
         self.install.snapshot.return_value = {
             "config": {"rollback": True},
             "overrides": {"backend": {"environment": {}, "blackwell": False, "gpu": True}},
@@ -93,6 +98,8 @@ class WorkerTests(unittest.TestCase):
             first_config.append(cfg)
             if len(first_config) == 1:
                 raise worker.UpdateError("Start fehlgeschlagen.")
+            if len(first_config) == 3:
+                self.install.container.return_value["Config"]["Labels"][worker.REVISION] = self.new
 
         self.install.start.side_effect = start
         with patch.object(worker, "image_for", side_effect=["web:v2", "backend:v2"] * 2) as build:
@@ -136,7 +143,90 @@ class WorkerTests(unittest.TestCase):
         self.install.container.side_effect = lambda name: {"Config": {"Labels": {
             worker.REVISION: self.new if name == "backend" else self.old}}}
         result = self.run_request("check")
-        self.assertEqual((result["phase"], result["current"], result["target"]), ("available", self.old, self.new))
+        self.assertEqual((result["phase"], result["current"], result["target"]), ("available", None, self.new))
+
+    def test_only_matching_full_image_labels_prove_current_revision(self):
+        git(self.repo, "pull", "--ff-only")
+        for backend, web, expected in [(None, None, None), (self.new, None, None),
+                ("bad", self.new, None), (self.old, self.new, None),
+                (self.old, self.old, self.old), (self.new, self.new, self.new)]:
+            with self.subTest(backend=backend, web=web):
+                def container(name):
+                    sha = backend if name == "backend" else web
+                    return {"Config": {"Labels": {worker.REVISION: sha} if sha else {}}}
+                self.install.container.side_effect = container
+                result = self.run_request("check")
+                phase = "current" if expected == self.new else "available"
+                self.assertEqual((result["phase"], result["current"]), (phase, expected))
+                self.assertIn("Gateway", result["message"])
+                self.assertIn("Updater", result["message"])
+
+    def test_mismatched_labels_after_start_trigger_rollback(self):
+        with patch.object(worker, "image_for", side_effect=["web:v2", "backend:v2"]):
+            self.assertEqual(self.run_request("apply", self.new)["phase"], "failed")
+        self.assertEqual(self.install.start.call_args.args[0], {"rollback": True})
+        self.assertFalse(json.loads(self.journal.read_text())["replacing"])
+
+    def test_startup_script_is_bound_to_rollback_image_across_checkout_and_retry(self):
+        # The real fast-forward replaces A with incompatible B. Run the exact
+        # shell argument from the rollback journal in the isolated checkout.
+        shell = (str(Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe")
+                 if os.name == 'nt' else shutil.which('sh'))
+        if not shell or not Path(shell).exists():
+            self.skipTest("Requires sh or Git Bash")
+        old_script = 'test "$GENERATION" = A && echo old-ok'
+        (self.origin / "version").write_text('exit 47')
+        git(self.origin, "commit", "-am", "incompatible entrypoint")
+        target = git(self.origin, "rev-parse", "HEAD")
+        def config():
+            services = {name: {"image": "test"} for name in worker.SERVICES}
+            services['llama'].update(
+                volumes=[dict(type='bind', source=str(self.repo / 'version'), target='/llama-entrypoint.sh'),
+                         dict(type='bind', source='/models', target='/models')],
+                entrypoint=['/bin/sh', '-c', 'sed "s/x/x/" /llama-entrypoint.sh > /tmp/entrypoint.sh && /bin/sh /tmp/entrypoint.sh'])
+            return {"services": services}
+        self.install.config.side_effect = config
+        self.install.snapshot.side_effect = lambda: Installation.snapshot(self.install)
+        self.install.restore_settings.side_effect = Installation.restore_settings
+        live = {"Image": "sha256:" + self.old, "Id": "test-llama", "HostConfig": {},
+                "Config": {"Labels": {worker.REVISION: self.old}, "Image": "test", "Env": []}}
+        self.install.container.return_value = live
+        command = worker.command
+        def docker(args, *rest, **kwargs):
+            if args[0] == "git":
+                return command(args, *rest, **kwargs)
+            if args[:2] == ["docker", "exec"]:
+                self.assertEqual(args[-1], "/tmp/entrypoint.sh")
+                self.assertEqual(args[-2], "base64")
+                return base64.b64encode(old_script.encode()).decode()
+            self.assertEqual(args[:3], ["docker", "image", "tag"])
+            return ""
+        outcomes = []
+        def start(cfg):
+            spec = cfg["services"]["llama"]
+            if spec["image"].startswith("gremienpilot-rollback/"):
+                self.assertEqual([m["target"] for m in spec["volumes"]], ["/models"])
+                argv = [arg.replace("/tmp/entrypoint.sh", "./saved-entrypoint.sh") for arg in spec["entrypoint"]]
+                result = subprocess.run([shell, *argv[1:]], cwd=self.repo, capture_output=True, text=True,
+                                        env={**os.environ, "GENERATION": "A"})
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, "old-ok"))
+                (self.repo / "saved-entrypoint.sh").unlink()
+                outcomes.append("A")
+            elif not outcomes:
+                self.assertEqual(subprocess.run([shell, "version"], cwd=self.repo).returncode, 47)
+                outcomes.append("B-failed")
+                raise worker.UpdateError("Start B fehlgeschlagen")
+            else:
+                live["Config"]["Labels"][worker.REVISION] = target
+                outcomes.append("B-retried")
+        self.install.start.side_effect = start
+        with patch.object(worker, "command", side_effect=docker), patch.object(worker, "image_for", return_value="new"):
+            self.assertEqual(self.run_request("apply", target)["phase"], "failed")
+            self.assertEqual(outcomes, ["B-failed", "A"])
+            self.assertTrue(self.journal.exists())
+            self.assertEqual(self.run_request("apply", target)["phase"], "succeeded")
+            self.assertFalse(self.journal.exists())
+        self.assertEqual(outcomes, ["B-failed", "A", "B-retried"])
 
     def test_disable_finalizes_interrupted_request_and_keeps_recovery_journal(self):
         self.journal.write_text("pending")
