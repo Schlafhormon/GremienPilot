@@ -44,7 +44,7 @@ docker(){
   backend_state:
     name: probe_backend_state'
             ;;
-        *" ps -q llama "*) echo active ;;
+        *" ps -q llama "*) if [[ $FAIL != cold ]]; then echo active; fi ;;
         *" ps "*) echo existing ;;
         *" updater "*) [[ $FAIL != updater ]] ;;
         *" volume inspect "*) [[ $FAIL == refresh ]] ;;
@@ -82,7 +82,9 @@ function docker {
         if ($env:FAIL -eq 'config') { $global:LASTEXITCODE = 1; return }
         '{"volumes":{"backend_hf_cache":{"name":"probe_backend_hf_cache"},"backend_torch_cache":{"name":"probe_backend_torch_cache"},"backend_state":{"name":"probe_backend_state"}}}'
     }
-    elseif ($args -contains 'ps') { 'existing' }
+    elseif ($args -contains 'ps') {
+        if ($env:FAIL -ne 'cold' -or $args -notcontains 'llama') { 'existing' }
+    }
     elseif ($args -contains 'inspect' -and $env:FAIL -ne 'refresh') { $global:LASTEXITCODE = 1 }
     elseif ($args -contains 'id=hf_token,env=HF_TOKEN' -and $env:HF_TOKEN -ne 'hf_synthetic_setup_marker') {
         $global:LASTEXITCODE = 1
@@ -123,8 +125,11 @@ def run_setup(request, tmp_path):
 
     def run(action="build", scenario="none", settings="", gpu=False):
         (root / ".env").write_text("COMPOSE_PROJECT_NAME=probe\n" + settings)
-        if scenario == "missing":
+        if scenario in ("missing", "cold"):
             (models / names[1]).unlink()
+        if scenario == "crlf":
+            path = models / "checksums.sha256"
+            path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
         if scenario == "empty":
             (models / "checksums.sha256").write_bytes(b"")
         if scenario == "outdated":
@@ -169,11 +174,21 @@ def test_unsupported_options_and_missing_token_abort_early(run_setup, setting):
     assert "build " not in calls and " down " not in calls
 
 
-@pytest.mark.parametrize("scenario", ["missing", "outdated", "empty"])
+@pytest.mark.parametrize("scenario", ["missing", "outdated", "empty", "crlf"])
 def test_gemma_check_precedes_shutdown(run_setup, scenario):
     result, calls = run_setup(scenario=scenario)
     assert result.returncode != 0 and "Modellsatz" in result.stdout
     assert " down " not in calls and "build " not in calls
+
+
+def test_cold_converter_uses_build_settings_and_rechecks_files(run_setup):
+    result, calls = run_setup(scenario="cold", settings="PROTOKOLL_BUILD_NO_CACHE=true\n")
+    # The converter double returns success but does not restore the missing file.
+    assert result.returncode != 0 and "nach Vorbereitung fehlgeschlagen" in result.stdout
+    builds = [line for line in calls.splitlines() if line.startswith("build ")]
+    assert len(builds) == 1 and "Dockerfile.gemma-converter" in builds[0]
+    assert "--no-cache" in builds[0] and "id=custom_ca,src=" in builds[0]
+    assert " down " not in calls
 
 
 @pytest.mark.parametrize(("action", "failure"), [

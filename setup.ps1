@@ -386,7 +386,10 @@ function Test-GemmaModelExists {
     try {
         $manifest = Get-Content -LiteralPath (Join-Path $dir 'manifest.json') -Raw -ErrorAction Stop
         if (-not $manifest.Contains('"153460cf9a7c566df4a809a2f454c7b854c2405c"')) { return $false }
-        $checksums = @(Get-Content -LiteralPath (Join-Path $dir 'checksums.sha256') -ErrorAction Stop)
+        # Match the container's LF-delimited, plain ASCII checksum file.
+        $raw = [IO.File]::ReadAllBytes((Join-Path $dir 'checksums.sha256'))
+        if ($raw -contains 13) { return $false }
+        $checksums = [Text.Encoding]::ASCII.GetString($raw).TrimEnd([char]10) -split "`n"
         if ($checksums.Count -ne 3 -or $checksums -cnotcontains '38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84  weights/gemma-4-31B-it-Q4_K_M.gguf') {
             return $false
         }
@@ -409,7 +412,7 @@ function Build-GemmaConverter {
     if (Test-Path -LiteralPath $caCert -PathType Leaf) {
         $buildArgs += @('--secret', "id=custom_ca,src=$caCert")
     }
-    if (Test-Truthy $env:PROTOKOLL_BUILD_NO_CACHE) { $buildArgs += '--no-cache' }
+    if (Test-Truthy $PROTOKOLL_BUILD_NO_CACHE) { $buildArgs += '--no-cache' }
     $buildArgs += @('-f', (Join-Path $ScriptDir 'scripts/Dockerfile.gemma-converter'),
                    '-t', $GEMMA_CONVERTER_IMAGE, (Join-Path $ScriptDir 'scripts'))
     docker @buildArgs | Out-Host

@@ -371,6 +371,8 @@ gemma_model_exists() {
     if ! command -v sha256sum >/dev/null; then sha=(shasum -a 256); fi
     [ -s "$checksums" ] && [ -s "$dir/manifest.json" ] || return 1
     grep -Fq '"153460cf9a7c566df4a809a2f454c7b854c2405c"' "$dir/manifest.json" || return 1
+    # Git Bash grep can strip CR at line ends. The container requires LF.
+    [[ "$(<"$checksums")" != *$'\r'* ]] || return 1
     [ "$(awk 'END { print NR }' "$checksums")" = 3 ] || return 1
     grep -Fxq '38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84  weights/gemma-4-31B-it-Q4_K_M.gguf' "$checksums" || return 1
     for file in weights/gemma-4-31B-it-Q4_K_M.gguf weights/mmproj-F16.gguf gemma-4-31b-protokoll-f16.gguf; do
