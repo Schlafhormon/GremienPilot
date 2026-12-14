@@ -176,7 +176,8 @@ Update-Dienst, beachten Sie die [Hinweise zur Aktualisierung](updates.md).
 | Container und Docker-Volumes entfernen | `.\setup.ps1 cleanup` | `./setup.sh cleanup` |
 
 Nach Änderungen im Repository führen Sie `build` aus. Das Setup prüft vor dem
-Entfernen vorhandener Container den Modellsatz und baut die App-Images lokal.
+Entfernen vorhandener Container den Modellsatz und baut die App-Images sowie das
+Image des Update-Diensts lokal. So werden auch Änderungen am Supervisor wirksam.
 Bei fehlenden oder beschädigten Dateien und laufendem Modellserver bricht es
 vorher ab. Lassen Sie aktive Aufträge abschließen und verwenden Sie dann
 `stop` und erneut `build`. Die Modell-Volumes bleiben

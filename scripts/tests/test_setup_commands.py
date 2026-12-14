@@ -46,6 +46,7 @@ docker(){
             ;;
         *" ps -q llama "*) echo active ;;
         *" ps "*) echo existing ;;
+        *" updater "*) [[ $FAIL != updater ]] ;;
         *" volume inspect "*) [[ $FAIL == refresh ]] ;;
         *" up "*) [[ $FAIL != up ]] ;;
         *" down "*) [[ $FAIL != down ]] ;;
@@ -155,6 +156,7 @@ def test_local_build_images_and_secrets(run_setup, gpu, precache):
     assert (GPU if gpu else CPU) in builds[0] and LOCAL in builds[1]
     assert f"PRECACHE_MODELS={precache}" in builds[0]
     assert "--pull missing" in calls and ("docker-compose.gpu.yml" in calls) == gpu
+    assert calls.index("build updater") < calls.index(" down ")
     assert "/api/llm/diagnostics" in calls and "BROWSER" in result.stdout
 
 
@@ -176,7 +178,7 @@ def test_gemma_check_precedes_shutdown(run_setup, scenario):
 
 @pytest.mark.parametrize(("action", "failure"), [
     ("start", "web"), ("build", "api"), ("build", "up"), ("restart", "restart"),
-    ("cleanup", "down"), ("build", "config"),
+    ("cleanup", "down"), ("build", "config"), ("build", "updater"),
 ])
 def test_setup_exit_status(run_setup, action, failure):
     result, calls = run_setup(action, failure)
@@ -187,6 +189,8 @@ def test_setup_exit_status(run_setup, action, failure):
         assert " down -v" not in calls and "volume rm" not in calls
     if failure == "down":
         assert "backend_state" in result.stdout
+    if failure == "updater":
+        assert " down " not in calls
 
 
 def test_refresh_is_limited_to_resolved_project_caches(run_setup):
@@ -194,3 +198,12 @@ def test_refresh_is_limited_to_resolved_project_caches(run_setup):
     assert result.returncode == 0, result.stdout
     assert [line for line in calls.splitlines() if line.startswith("volume rm ")] == [
         "volume rm probe_backend_hf_cache", "volume rm probe_backend_torch_cache"]
+
+
+def test_updater_is_rebuilt_only_on_local_build(run_setup):
+    result, calls = run_setup(action="start", settings="PROTOKOLL_BUILD_NO_CACHE=true\n")
+    assert result.returncode == 0
+    assert "compose start" in calls and "build " not in calls
+    result, calls = run_setup(action="build", settings="PROTOKOLL_BUILD_NO_CACHE=true\n")
+    assert result.returncode == 0
+    assert calls.count("build --no-cache updater") == 1

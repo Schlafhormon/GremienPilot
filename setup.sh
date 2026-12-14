@@ -848,6 +848,13 @@ do_build() {
 
     mkdir -p uploads || return 1
     build_local_images || return 1
+    # Recreating a container alone would keep the previous supervisor image.
+    local updater_args=()
+    if truthy "$PROTOKOLL_BUILD_NO_CACHE"; then updater_args+=(--no-cache); fi
+    if ! docker compose "${files[@]}" build "${updater_args[@]}" updater; then
+        error "Update-Dienst konnte nicht gebaut werden."
+        return 1
+    fi
     remove_existing_containers_for_rebuild || return 1
     check_ports || return 1
     confirm_model_cache_handling || return 1

@@ -898,6 +898,11 @@ function Invoke-Build {
 
     New-Item -ItemType Directory -Force -Path "uploads" -ErrorAction Stop | Out-Null
     if (-not (Invoke-BuildLocalImages)) { exit 1 }
+    # Recreating a container alone would keep the previous supervisor image.
+    $updaterArgs = @()
+    if (Test-Truthy $PROTOKOLL_BUILD_NO_CACHE) { $updaterArgs += '--no-cache' }
+    docker compose @files build @updaterArgs updater 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { Write-Err "Update-Dienst konnte nicht gebaut werden."; exit 1 }
     if (-not (Remove-ExistingContainersForRebuild)) { exit 1 }
     if (-not (Test-Ports)) { exit 1 }
     if (-not (Confirm-ModelCacheHandling)) { exit 1 }
