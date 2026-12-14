@@ -428,7 +428,8 @@ describe('App pipeline flow', () => {
     });
   });
 
-  it('omits stale Gemma preferences when the configured server uses a structured provider', async () => {
+  it.each(['immediate', 'retry'])('omits stale Gemma preferences for a structured provider (%s)', async mode => {
+    if (mode === 'retry') vi.mocked(getServerCapabilities).mockRejectedValueOnce(new Error('Offline'));
     vi.mocked(getServerCapabilities).mockResolvedValueOnce({ gemma_prose: false, gemma_system_prompt: null,
       max_upload_bytes: 4096, max_request_bytes: 16384 });
     localStorage.setItem('llm-settings', JSON.stringify({ model: '', summaryStyle: 'gemma4-custom',
@@ -440,6 +441,20 @@ describe('App pipeline flow', () => {
     expect(options).not.toHaveProperty('summaryStyle');
     expect(options).not.toHaveProperty('customSummaryPrompt');
     expect(vi.mocked(saveSession).mock.calls[0]![0].custom_summary_prompt).toBeUndefined();
+  });
+
+  it('keeps the session read-only when server capabilities arrive after the initial load', async () => {
+    let finish!: () => void;
+    vi.mocked(getServerCapabilities).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ gemma_prose: false, gemma_system_prompt: null,
+        max_upload_bytes: 4096, max_request_bytes: 16384 });
+    }));
+    window.history.replaceState(null, '', '/sessions/session-1');
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Transkript prüfen' });
+    await act(async () => { finish(); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(saveSession).not.toHaveBeenCalled();
   });
 
   it('keeps new preferences when a pipeline with older settings completes', async () => {

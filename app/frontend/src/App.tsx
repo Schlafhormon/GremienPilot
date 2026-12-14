@@ -490,6 +490,12 @@ export default function App() {
       : {};
   };
 
+  // Keep the draft independent of async capability checks. Filter preferences
+  // only at the API boundary, using the same snapshot as the generation request.
+  const persistSession = useCallback((draft: SessionSavePayload, useGemma = capabilities?.gemma_prose === true) =>
+    saveSession(useGemma ? draft : { ...draft, summary_style: undefined, custom_summary_prompt: undefined }),
+  [capabilities?.gemma_prose]);
+
   const navigate = useCallback((path: string, replace = false) => {
     if (replace) {
       window.history.replaceState(null, "", path);
@@ -524,8 +530,8 @@ export default function App() {
   const buildSessionPayload = useCallback(
     (overrides: Partial<SessionSavePayload> = {}): SessionSavePayload => ({
       pdf_source_job_id: overrides.pdf_source_job_id === undefined ? pdfSourceJobId : overrides.pdf_source_job_id,
-      summary_style: overrides.summary_style ?? (capabilities?.gemma_prose === false ? undefined : llmSettings.summaryStyle),
-      custom_summary_prompt: overrides.custom_summary_prompt ?? (capabilities?.gemma_prose === false ? undefined : llmSettings.customSummaryPrompt),
+      summary_style: overrides.summary_style ?? llmSettings.summaryStyle,
+      custom_summary_prompt: overrides.custom_summary_prompt ?? llmSettings.customSummaryPrompt,
       processing_mode: overrides.processing_mode ?? processingMode,
       enforce_top_order: overrides.enforce_top_order ?? enforceTopOrder,
       session_id: overrides.session_id ?? sessionId,
@@ -546,7 +552,6 @@ export default function App() {
     }),
     [
       pdfSourceJobId,
-      capabilities?.gemma_prose,
       llmSettings.summaryStyle,
       llmSettings.customSummaryPrompt,
       processingMode,
@@ -915,7 +920,7 @@ export default function App() {
       saveChainRef.current = saveChainRef.current
         .then(async () => {
           if (saveConflictRef.current || activeSessionIdRef.current !== targetSessionId) return false;
-          const savedSession = await saveSession({
+          const savedSession = await persistSession({
             ...payload,
             session_id: targetSessionId,
             revision: sessionRevisionRef.current,
@@ -971,6 +976,7 @@ export default function App() {
   }, [
     audioUrl,
     buildSessionPayload,
+    persistSession,
     handleMissingSession,
     isRestoringSession,
     isLoadingRouteSession,
@@ -1307,7 +1313,7 @@ export default function App() {
         ? []
         : tops.map((top) => top.trim()).filter(Boolean);
       const shouldAutoDetectTopsFromPdf = Boolean(pdfFile) && !skipAgendaDetection && submittedTops.length === 0;
-      const preparedSession = await saveSession(
+      const preparedSession = await persistSession(
         buildSessionPayload({
           current_step: 1,
           transcript: [],
@@ -1316,7 +1322,8 @@ export default function App() {
           summaries: {},
           summary_reviews: {},
           skipped_assignment: skipAgendaDetection,
-        })
+        }),
+        Boolean(style.summaryStyle)
       );
       if (request !== pipelineRequestRef.current) return;
       const activeSessionId = preparedSession.session_id;
@@ -1419,7 +1426,7 @@ export default function App() {
     if (!sessionId || copying) return;
     setCopying(true);
     try {
-      const copy = await saveSession({
+      const copy = await persistSession({
         ...buildSessionPayload(), session_id: null, revision: null, job_id: null,
         pdf_source_job_id: null, agenda_proposals: null, summary_states: {},
       });
@@ -1486,11 +1493,11 @@ export default function App() {
         saveTimerRef.current = null;
       }
       await saveChainRef.current;
-      const persisted = await saveSession({
+      const persisted = await persistSession({
         ...buildSessionPayload({ current_step: 3 }),
         session_id: sessionId,
         revision: sessionRevisionRef.current,
-      });
+      }, Boolean(style.summaryStyle));
       const revision = persisted.revision ?? sessionRevisionRef.current;
       sessionRevisionRef.current = revision;
       setSessionRevision(revision);
@@ -1529,7 +1536,7 @@ export default function App() {
         saveTimerRef.current = null;
       }
       await saveChainRef.current;
-      const persisted = await saveSession({
+      const persisted = await persistSession({
         ...buildSessionPayload({ current_step: 3 }),
         session_id: sessionId,
         revision: sessionRevisionRef.current,
