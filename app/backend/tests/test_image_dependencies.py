@@ -26,7 +26,7 @@ def test_image_rejects_inventory_drift(monkeypatch, target, capsys):
         return locked
 
     monkeypatch.setattr(images.subprocess, 'check_output', run_export)
-    monkeypatch.setattr(images, 'sys', SimpleNamespace(platform='linux', version_info=(3, 10)))
+    monkeypatch.setattr(images, 'sys', SimpleNamespace(platform='linux', version_info=(3, 11)))
     monkeypatch.setattr(images.platform, 'machine', lambda: 'x86_64')
     pins = images.inventory(images.export(target), 'x86_64')
     assert pins['torch'] == ('2.7.1+cu128' if target == 'blackwell' else '2.7.1')
@@ -42,7 +42,7 @@ def test_image_rejects_inventory_drift(monkeypatch, target, capsys):
 
 
 def test_inventory_checks_architecture_and_rejects_missing_or_extra_packages():
-    pins = "one==1.0\nother==2.0 ; platform_machine == 'x86_64' and python_version == '3.10'\n"
+    pins = "one==1.0\nother==2.0 ; platform_machine == 'x86_64' and python_version == '3.11'\n"
     arm = images.inventory(pins, 'aarch64')
     x86 = images.inventory(pins, 'x86_64')
     assert arm == {'one': '1.0'} and x86 == {**arm, 'other': '2.0'}
@@ -64,6 +64,12 @@ def test_changed_cuda_and_audit_versions_require_review(monkeypatch):
 @pytest.mark.parametrize('target', FILES)
 def test_build_installs_and_verifies_locked_export(target):
     dockerfile = (images.ROOT / FILES[target]).read_text(encoding='utf-8')
+    if target == 'cpu':
+        assert 'FROM python:3.11-slim' in dockerfile
+    else:
+        assert 'uv python install --no-bin cpython-3.11.18-linux-x86_64-gnu' in dockerfile
+        assert 'uv venv --managed-python --python 3.11.18 /opt/backend' in dockerfile
+        assert '/opt/backend/lib/python3.11/site-packages/nvidia/cudnn/lib' in dockerfile
     assert 'COPY pyproject.toml uv.lock requirements-cu128.txt image_dependencies.py ./' in dockerfile
     assert f'python image_dependencies.py export {target} > /tmp/requirements.txt' in dockerfile
     assert 'uv pip sync --python /opt/backend/bin/python --require-hashes --strict' in dockerfile

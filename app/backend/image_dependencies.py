@@ -45,8 +45,8 @@ def inventory(requirements, architecture):
     from packaging.utils import canonicalize_name
     environment = dict(sys_platform='linux', platform_system='Linux', os_name='posix',
                        platform_machine=architecture, implementation_name='cpython',
-                       platform_python_implementation='CPython', python_version='3.10',
-                       python_full_version='3.10.0')
+                       platform_python_implementation='CPython', python_version='3.11',
+                       python_full_version='3.11.0')
     packages = {}
     for line in requirements.splitlines():
         if not line or line.startswith((' ', '#')):
@@ -75,7 +75,7 @@ def check_plan(target, architecture, requirements, expected):
         pins = Path(tmp) / 'requirements.txt'
         pins.write_text(requirements, encoding='utf-8')
         args = ['uv', 'pip', 'sync', '--dry-run', '--output-format', 'json',
-                '--target', str(Path(tmp) / 'packages'), '--python-version', '3.10',
+                '--target', str(Path(tmp) / 'packages'), '--python-version', '3.11',
                 '--python-platform', architecture + '-manylinux_2_35',
                 '--no-python-downloads', '--require-hashes', '--strict']
         if target == 'blackwell':
@@ -108,7 +108,7 @@ def main(argv=None):
     packages = inventory(requirements, args.arch)
     if args.action == 'verify':
         from packaging.utils import canonicalize_name
-        if sys.version_info[:2] != (3, 10) or sys.platform != 'linux' or platform.machine() != args.arch:
+        if sys.version_info[:2] != (3, 11) or sys.platform != 'linux' or platform.machine() != args.arch:
             raise ValueError('Unexpected Python version or platform for image')
         installed = {canonicalize_name(dist.name): dist.version for dist in metadata.distributions()}
         check_inventory(packages, installed)

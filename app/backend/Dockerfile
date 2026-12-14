@@ -7,7 +7,7 @@
 # Build without pre-cached models (HF_TOKEN required at runtime for diarization):
 #   DOCKER_BUILDKIT=1 docker build --build-arg PRECACHE_MODELS=0 -t backend:cpu .
 
-FROM python:3.10-slim
+FROM python:3.11-slim
 
 WORKDIR /app
 

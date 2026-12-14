@@ -22,16 +22,13 @@ RUN --mount=type=secret,id=hf_token,required=false \
       echo "Provide the hf_token build secret or set PRECACHE_MODELS=0." >&2; exit 1; \
     fi
 
-# Install Python 3.10 and system dependencies
+# Keep Ubuntu's system Python for bootstrapping uv only.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3.10 \
-    python3.10-venv \
     python3-pip \
+    ca-certificates \
     ffmpeg \
     curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && ln -sf /usr/bin/python3.10 /usr/bin/python \
-    && ln -sf /usr/bin/python3.10 /usr/bin/python3
+    && rm -rf /var/lib/apt/lists/*
 
 # Optional local CA for HTTPS inspection (provided by setup.ps1 via BuildKit).
 RUN --mount=type=secret,id=custom_ca,required=false \
@@ -45,14 +42,15 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
 
 # Runtime distributions come from one hash-checked target export. Keep the
 # resolver outside the application environment and verify the installed set.
-ENV UV_NO_CACHE=1 UV_SYSTEM_CERTS=true UV_PYTHON_DOWNLOADS=never
-RUN python -m pip install --no-cache-dir uv==0.13.15
+ENV UV_NO_CACHE=1 UV_SYSTEM_CERTS=true UV_PYTHON_INSTALL_DIR=/opt/python
+RUN python3 -m pip install --no-cache-dir uv==0.13.15 && \
+    uv python install --no-bin cpython-3.11.18-linux-x86_64-gnu && \
+    uv venv --managed-python --python 3.11.18 /opt/backend
+ENV PATH="/opt/backend/bin:$PATH" UV_PYTHON_DOWNLOADS=never UV_PYTHON=/opt/backend/bin/python
 COPY pyproject.toml uv.lock requirements-cu128.txt image_dependencies.py ./
 RUN python image_dependencies.py export gpu > /tmp/requirements.txt && \
-    uv venv --python "$(command -v python)" /opt/backend && \
     uv pip sync --python /opt/backend/bin/python --require-hashes --strict /tmp/requirements.txt && \
     uv pip check --python /opt/backend/bin/python
-ENV PATH="/opt/backend/bin:$PATH"
 RUN python image_dependencies.py verify gpu > /app/image-inventory.txt
 
 COPY *.py ./
@@ -64,7 +62,7 @@ COPY third_party ./third_party
 RUN python llm_assets.py
 
 # cuDNN is already pinned in the Linux x86_64 inventory.
-ENV LD_LIBRARY_PATH=/opt/backend/lib/python3.10/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH
+ENV LD_LIBRARY_PATH=/opt/backend/lib/python3.11/site-packages/nvidia/cudnn/lib:$LD_LIBRARY_PATH
 
 # Set cache directories inside the container
 ENV HF_HOME=/app/.cache/huggingface

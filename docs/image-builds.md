@@ -1,12 +1,21 @@
 # Python-Pakete in den Backend-Images
 
-Alle drei Dockerfiles verwenden `uv 0.13.15` und Python 3.10. Das Backend läuft
+Alle drei Dockerfiles verwenden `uv 0.13.15` und Python 3.11. Das Backend läuft
 aus `/opt/backend`. Das Basisimage und das Installationswerkzeug liegen außerhalb
 dieser virtuellen Umgebung. Der Build synchronisiert die Pakete mit
 `uv pip sync --require-hashes --strict`, prüft die Abhängigkeiten mit
 `uv pip check` und vergleicht alle tatsächlich installierten Paketnamen und
 Versionen mit der Liste für das Ziel. Bei Abweichungen bricht er ab.
 Im fertigen Image enthält `/app/image-inventory.txt` das geprüfte Inventar.
+
+Die GPU-Basisimages verwenden Ubuntu 22.04. Dessen System-Python installiert
+nur `uv`. Der GPU-Build bezieht zusätzlich CPython 3.11.18 über `uv python
+install` von Astral und legt es unter `/opt/python` ab. Beim lokalen Build
+muss diese Downloadquelle über die konfigurierte Zertifikatskette erreichbar
+sein. Der CUDA-Bibliothekspfad zeigt auf die Umgebung unter `/opt/backend`.
+Mit Python 3.10 blieb die Linux-Auflösung bei filelock 4.1.0 und Pillow
+12.3.0. Der Wechsel ermöglicht filelock 4.5.3 und Pillow 13.0.0. Das Lock
+aktualisiert außerdem semver von 3.0.4 auf 3.2.1.
 
 | Ziel | Linux-Architektur | Quelle |
 |---|---|---|
@@ -66,7 +75,7 @@ uv export --locked --no-dev --no-emit-project --no-header --no-annotate --no-has
   | grep -Ev '^(torch|torchaudio|nvidia-[[:alnum:]_-]+)==' > "$tmp/common.txt"
 printf 'torch==2.7.1+cu128\ntorchaudio==2.7.1+cu128\n' > "$tmp/torch.in"
 uv pip compile "$tmp/torch.in" -c "$tmp/common.txt" --torch-backend cu128 \
-  --python-version 3.10 --python-platform x86_64-manylinux_2_35 --no-build \
+  --python-version 3.11 --python-platform x86_64-manylinux_2_35 --no-build \
   --generate-hashes --no-annotate --no-header -o "$tmp/resolved.txt"
 awk '/^[^ ]/ {keep=($0 ~ /^(torch|torchaudio|nvidia-[[:alnum:]_-]+)==/)} keep' \
   "$tmp/resolved.txt" > requirements-cu128.txt
