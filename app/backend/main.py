@@ -1216,6 +1216,29 @@ def session_pdf_document(session, pipeline=None):
     return None
 
 
+def legacy_manual_review(review: dict[str, Any]) -> bool:
+    """Pre-upgrade edits marked only the individual evidence entries as manual."""
+    structured = review.get("structured") or {}
+    proof = structured.get("verification") or {}
+    evidence = structured.get("evidence") or []
+    return (proof.get("source_contract") == "graded-sources-v1" and "origin" not in proof
+            and "retained_evidence" in review and bool(evidence)
+            and all((item.get("grounding") or {}).get("origin") == "manual_edit" for item in evidence))
+
+
+def manual_source_completed(review: dict[str, Any]) -> bool:
+    proof = (review.get("structured") or {}).get("verification") or {}
+    if review.get("error"):
+        return False
+    if "generation_complete" in proof:
+        return proof["generation_complete"] is True
+    if legacy_manual_review(review):
+        # A partial computation did not record the successful final checks.
+        return (proof.get("review_complete") is True
+                and "consolidated_review" in (proof.get("checks") or []))
+    return (review.get("llm_usage") or {}).get("processing_complete") is True
+
+
 def build_session_response(session: dict[str, Any]) -> SessionResponse:
     job_id = session.get("job_id")
     job = get_job_from_cache_or_db(job_id) if job_id else None
@@ -1238,7 +1261,9 @@ def build_session_response(session: dict[str, Any]) -> SessionResponse:
             origin="legacy",
         )
         for top_index, fallback_state in fallback_states.items():
-            summary_states.setdefault(top_index, fallback_state)
+            current = summary_states.setdefault(top_index, fallback_state)
+            if current.get("status") == "ready" and legacy_manual_review((session.get("summary_reviews") or {}).get(top_index) or {}):
+                summary_states[top_index] = {**current, "status": "review_required"}
 
     return SessionResponse(
         remember_speakers=bool((job or {}).get("remember_speakers")),
@@ -2364,8 +2389,7 @@ def reconcile_session_summaries(
                     for key,items in parse_summary_sections(summary).items()})
                 manual.verification = dict(old_structure.get('verification') or {})
                 manual.verification.update(processing_complete=False, origin="manual_edit",
-                    generation_complete=old_structure.get("verification", {}).get("generation_complete",
-                        old_review.get("llm_usage", {}).get("processing_complete") is True and not old_review.get("error")))
+                    generation_complete=manual_source_completed(old_review))
                 manual.verification.pop("manual_acceptance", None)
                 for section in ('discussion','decisions','votes','action_items','open_points','uncertainties'):
                     for number,text in enumerate(getattr(manual,section)):
@@ -2379,6 +2403,8 @@ def reconcile_session_summaries(
 
         snapshot, input_hash = current_summary_input(state, index)
         proof = (review.get('structured') or {}).get('verification') or {}
+        if legacy_manual_review(review):
+            proof.update(origin="manual_edit", generation_complete=manual_source_completed(review))
         if proof:
             from summary_grounding import digest
             names = state.get('speaker_names') or {}
@@ -4261,6 +4287,8 @@ async def accept_existing_summary(
     if review.get("llm_usage"):
         review["llm_usage"]["original_line_indices"] = summary_line_indices(session, top_index)
     proof = (structured_data or {}).get("verification") or {}
+    if legacy_manual_review(review):
+        proof.update(origin="manual_edit", generation_complete=manual_source_completed(review))
     if proof.get("source_contract") == "graded-sources-v1" and proof.get("origin") == "manual_edit":
         if not proof.get("generation_complete") or review.get("error"):
             raise HTTPException(409, "Technisch unvollständige Zusammenfassung")

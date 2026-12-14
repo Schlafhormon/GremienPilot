@@ -88,3 +88,34 @@ def test_structured_edit_needs_explicit_acceptance_and_finished_generation(summa
     for fmt in ("txt","pdf","docx"):
         text = contents(client.post("/api/export", json={**payload, "format":fmt}), fmt)
         assert "Korrektur" in text and "Manuell bearbeitet" in text
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_pre_upgrade_manual_edit_can_be_reviewed_without_retyping(summary_model, finished):
+    result = generate()
+    state = dict(session_id="s", tops=["TOP"], top_ids=["a"], assignments=[0, 0],
+                 transcript=[line("a", "Sachverhalt."), line("b", "Fortsetzung.", "B")],
+                 summaries={0: result.summary}, summary_reviews={0: dict(
+                     structured=result.structured.to_dict(), llm_usage=result.llm_usage)})
+    original = main.reconcile_session_summaries(None, state)
+    edited = main.reconcile_session_summaries(original, dict(original, summaries={0: "Diskussion:\nAlttext."}))
+    # The old schema retained the generated checks but only marked the evidence as manual.
+    proof = edited["summary_reviews"][0]["structured"]["verification"]
+    proof.pop("origin")
+    proof.pop("generation_complete")
+    if not finished:
+        proof.pop("checks", None)
+        proof.pop("review_complete", None)
+    edited["summary_states"][0]["status"] = "ready"
+    persistence.save_session("s", edited)
+    client = TestClient(main.app)
+    loaded = client.get("/api/sessions/s").json()
+    assert loaded["summary_states"]["0"]["status"] == "review_required"
+    saved = client.put("/api/sessions/s", json=loaded).json()
+    result = client.post("/api/sessions/s/summaries/a/accept", json={"revision": saved["revision"]})
+    assert result.status_code == (200 if finished else 409)
+    payload = dict(session_id="s", tops=["TOP"], format="txt", summaries=saved["summaries"])
+    response = client.post("/api/export", json=payload)
+    assert response.status_code == (200 if finished else 409)
+    if finished:
+        assert "Alttext" in response.text and "Manuell bearbeitet" in response.text
