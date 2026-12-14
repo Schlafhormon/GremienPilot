@@ -549,7 +549,7 @@ def cleanup_documents(*, dry_run=True, now=None):
                 candidates.append({'job_id': job['job_id'], 'sha256': doc['sha256'], 'path': doc['path']})
                 if not dry_run:
                     path = Path(doc['path'])
-                    if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() != doc['sha256']:
+                    if path.exists() and file_hash(path) != doc['sha256']:
                         raise RuntimeError('Document changed; refusing cleanup')
                     path.unlink(missing_ok=True)
                     doc['deleted_at'] = now
@@ -558,10 +558,18 @@ def cleanup_documents(*, dry_run=True, now=None):
     return candidates
 
 
+def file_hash(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def document(path):
     path = Path(path).resolve()
     kind = {".pdf": "pdf", ".wav": "audio", ".m4a": "audio", ".mp3": "audio"}.get(path.suffix.lower(), "unknown")
-    return {'path': str(path), 'kind': kind, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+    return {'path': str(path), 'kind': kind, 'sha256': file_hash(path),
             'retained_at': time.time(), 'deleted_at': None}
 
 

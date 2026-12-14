@@ -328,11 +328,13 @@ def test_session_mode_persists_validates_and_blocks_active_changes(tmp_path, mon
     sid = created['session_id']
     assert client.get(f'/api/sessions/{sid}').json()['processing_mode'] == 'fast'
     assert client.get('/api/sessions').json()['items'][0]['processing_mode'] == 'fast'
-    assert client.put(f'/api/sessions/{sid}', json={}).json()['processing_mode'] == 'fast'
+    assert client.put(f'/api/sessions/{sid}', json={}).status_code == 409
+    updated = client.put(f'/api/sessions/{sid}', json={'revision': created['revision']}).json()
+    assert updated['processing_mode'] == 'fast'
     assert client.put(f'/api/sessions/{sid}', json={'processing_mode': 'turbo'}).status_code == 422
     assert client.post('/api/sessions', json={}).json()['processing_mode'] == 'slow'
     persistence.save_pipeline_job('active', {'session_id': sid, 'status': 'processing', 'stage': 'agenda_detect'})
-    assert client.put(f'/api/sessions/{sid}', json={'processing_mode': 'slow'}).status_code == 409
+    assert client.put(f'/api/sessions/{sid}', json={'revision': updated['revision'], 'processing_mode': 'slow'}).status_code == 409
     assert persistence.load_session(sid)['processing_mode'] == 'fast'
 
 

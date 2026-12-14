@@ -93,3 +93,62 @@ def test_retention_and_document_route_only_handle_known_pdfs(tmp_path, monkeypat
     durable.cleanup_documents(dry_run=False)
     assert unknown.exists() and not pdf.exists()
     assert client.get("/api/audio/rec").content == b"abcd"
+
+
+@pytest.mark.parametrize("spec,code,content", [
+    ("1-99", 206, b"bcd"), ("2-", 206, b"cd"), ("0-", 206, b"abcd"),
+    ("-2", 206, b"cd"), ("-99", 206, b"abcd"), ("1-2", 206, b"bc"),
+    ("4-", 416, None), ("2-1", 416, None), ("-0", 416, None), ("-", 416, None)])
+def test_audio_byte_ranges(tmp_path, spec, code, content):
+    recording(tmp_path)
+    response = TestClient(main.app).get("/api/audio/rec", headers={"Range": "bytes=" + spec})
+    assert response.status_code == code
+    if content:
+        assert response.content == content
+        assert int(response.headers["Content-Length"]) == len(content)
+        start = b"abcd".index(content)
+        assert response.headers["Content-Range"] == f"bytes {start}-{start+len(content)-1}/4"
+    else:
+        assert response.headers["Content-Range"] == "bytes */4"
+
+
+def test_parallel_audio_reads_and_digest_are_bounded(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import hashlib
+    audio = recording(tmp_path)
+    content = b"abcd" * 800000
+    audio.write_bytes(content)
+    original = Path.open
+    both, release = threading.Barrier(3), threading.Event()
+    reads = []
+
+    def instrument(path, *args, **kwargs):
+        stream = original(path, *args, **kwargs)
+        if path != audio:
+            return stream
+        read = stream.read
+
+        def bounded(size=-1):
+            assert 0 < size <= 1024 * 1024
+            reads.append(size)
+            if stream.tell() == 0 and size < 1024 * 1024:
+                both.wait(timeout=5)
+                assert release.wait(5)
+            return read(size)
+        stream.read = bounded
+        return stream
+
+    monkeypatch.setattr(Path, "open", instrument)
+    monkeypatch.setattr(main, "open", lambda path, mode: Path(path).open(mode), raising=False)
+    assert durable.document(audio)["sha256"] == hashlib.sha256(content).hexdigest()
+    client = TestClient(main.app)
+    with ThreadPoolExecutor(2) as pool:
+        requests = [pool.submit(client.get, "/api/audio/rec", headers=h) for h in [{}, {"Range": "bytes=0-"}]]
+        try:
+            both.wait(timeout=5)
+            assert client.get("/api/transcribe/rec").status_code == 200
+        finally:
+            release.set()
+        assert all(request.result().content == content for request in requests)
+        assert len(reads) > 20

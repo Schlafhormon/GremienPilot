@@ -30,6 +30,7 @@ class SessionConflictError(RuntimeError):
         )
 
 
+_transaction = ContextVar("transaction", default=None)
 _maintenance_path = ContextVar("maintenance_path", default=None)
 
 
@@ -39,12 +40,28 @@ def get_db_path() -> Path:
 
 @contextmanager
 def connect(db_path: Path | None = None, *, timeout: float = 5):
+    if db_path is None and (active := _transaction.get()) is not None:
+        yield active
+        return
     path = db_path or get_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=timeout)) as connection, connection:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         yield connection
+
+
+@contextmanager
+def atomic():
+    """Join related persistence operations under a single writer lock."""
+    with connect() as db:
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        token = _transaction.set(db)
+        try:
+            yield db
+        finally:
+            _transaction.reset(token)
 
 
 @contextmanager
@@ -1506,15 +1523,16 @@ def save_session(
         from durable_jobs import fence, record_publication
         # Serialize the revision check and write so concurrent autosaves cannot
         # both validate the same revision before either one commits.
-        db.execute("BEGIN IMMEDIATE")
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
         fence(db)
         existing = db.execute(
             "SELECT created_at, revision, processing_mode, enforce_top_order, pdf_source_job_id, summary_style, custom_summary_prompt FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         created_at = float(existing["created_at"]) if existing else now
-        if existing is not None and expected_revision is not None:
-            actual_revision = int(existing["revision"])
+        if expected_revision is not None:
+            actual_revision = int(existing["revision"]) if existing else 0
             if actual_revision != expected_revision:
                 raise SessionConflictError(
                     session_id,
@@ -1688,7 +1706,8 @@ def load_session(
     with connect(db_path) as db:
         # A summary worker can commit between these SELECTs. Read the revision,
         # text, reviews and metadata from one consistent database snapshot.
-        db.execute("BEGIN")
+        if not db.in_transaction:
+            db.execute("BEGIN")
         row = db.execute(
             "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
         ).fetchone()

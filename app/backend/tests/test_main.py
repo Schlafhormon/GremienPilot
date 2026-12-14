@@ -805,6 +805,7 @@ def test_pipeline_runs_to_reviewable_result_and_persists_status_after_cache_clea
             "/api/sessions/pipeline-session",
             json={
                 "job_id": session["job_id"],
+                "revision": session["revision"],
                 "current_step": session["current_step"],
                 "tops": session["tops"],
                 "transcript": session["transcript"],
@@ -1172,7 +1173,8 @@ def test_delete_session_endpoint_rejects_deletion_while_job_is_processing(
     assert audio_path.exists()
 
 
-def test_pipeline_uses_pdf_tops_when_auto_pdf_mode_is_enabled(tmp_path, monkeypatch, agenda_model):
+@pytest.mark.parametrize("corrections", [{}, {"location": "Saal B", "date": "2026-07-02", "committee": ""}])
+def test_pipeline_uses_pdf_tops_when_auto_pdf_mode_is_enabled(tmp_path, monkeypatch, agenda_model, corrections):
     agenda_model.labels = {0: ['agenda:0'], 1: ['agenda:1']}
     configure_test_app(tmp_path, monkeypatch, concurrency=1)
     extracted_calls = []
@@ -1234,6 +1236,7 @@ def test_pipeline_uses_pdf_tops_when_auto_pdf_mode_is_enabled(tmp_path, monkeypa
             "/api/pipeline/start",
             data={
                 "session_id": "pipeline-pdf-session",
+                "metadata_overrides": json.dumps(corrections),
                 "model": "fake-llm",
                 "auto_detect_tops_from_pdf": "true",
             },
@@ -1255,9 +1258,10 @@ def test_pipeline_uses_pdf_tops_when_auto_pdf_mode_is_enabled(tmp_path, monkeypa
     assert extracted_calls
     assert extracted_calls[0]["model"] == "fake-llm"
     assert result["session"]["tops"] == ["TOP 1 Haushalt", "TOP 2 Schulbau"]
-    assert result["session"]["export_metadata"]["committee"] == "Hauptausschuss"
-    assert result["session"]["export_metadata"]["date"] == "2026-07-01"
-    assert result["session"]["export_metadata"]["location"] == "Rathaus"
+    expected = {"committee": "Hauptausschuss", "date": "2026-07-01", "location": "Rathaus", **corrections}
+    assert result["session"]["pdf_extraction"]["metadata"]["location"] == "Rathaus"
+    for key, value in expected.items():
+        assert result["session"]["export_metadata"][key] == value
     assert result["session"]["assignments"] == [0, 1]
     assert result["session"]["summaries"]["0"] == "Zusammenfassung TOP 1 Haushalt"
     assert result["agenda_detection"]["tops"] == ["TOP 1 Haushalt", "TOP 2 Schulbau"]

@@ -32,7 +32,7 @@ from fastapi import (
     Request,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, FileResponse
+from fastapi.responses import Response, FileResponse, StreamingResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StrictBool, model_serializer
 
@@ -174,7 +174,39 @@ CORS_ORIGINS = os.environ.get(
     "http://localhost:5173,http://localhost:5174,http://localhost:5175,http://localhost:3000",
 ).split(",")
 
+def max_request_bytes():
+    return 2 * MAX_UPLOAD_BYTES + 1024 * 1024
+
+
+class UploadLimit:
+    """Bound multipart traffic before parsing, including chunked requests."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"].rstrip("/") not in {
+            "/api/pipeline/start", "/api/transcribe", "/api/extract-tops", "/api/extract-tops/jobs"
+        }:
+            return await self.app(scope, receive, send)
+        remaining = max_request_bytes()
+        message = f"Gesamter Upload einschließlich Formulardaten überschreitet {remaining} Byte."
+        length = dict(scope["headers"]).get(b"content-length", b"")
+        if length.isdigit() and int(length) > remaining:
+            return await JSONResponse({"detail": message}, status_code=413)(scope, receive, send)
+
+        async def limited_receive():
+            nonlocal remaining
+            event = await receive()
+            remaining -= len(event.get("body", b""))
+            if remaining < 0:
+                raise HTTPException(413, message)
+            return event
+
+        return await self.app(scope, limited_receive, send)
+
+
 updates.install(app, CORS_ORIGINS)
+app.add_middleware(UploadLimit)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -324,11 +356,11 @@ async def save_upload_with_size_limit(
                         status_code=413,
                         detail=(
                             "Datei ist zu groß. Maximal erlaubt sind "
-                            f"{max_allowed // 1024 // 1024} MB."
+                            f"{max_allowed} Byte je Datei."
                         ),
                     )
-                output.write(chunk)
-    except Exception:
+                await run_in_threadpool(output.write, chunk)
+    except BaseException:
         remove_upload_file(str(destination))
         raise
 
@@ -2803,6 +2835,7 @@ def save_pipeline_session(
         state["skipped_assignment"] = skipped_assignment
     if ctx and ctx.payload.get('legacy_snapshot'):
         options = ctx.payload['legacy_snapshot'].get('result_refs', {}).get('options', {})
+        state.setdefault("export_metadata", {}).update(options.get("metadata_overrides", {}))
         for key in ('summary_style', 'custom_summary_prompt'):
             if key in options:
                 state[key] = options[key]
@@ -3498,7 +3531,7 @@ def capabilities_endpoint(model: Optional[str] = None):
         "gemma_prose": config.is_gemma_prose,
         "gemma_system_prompt": PROMPT if config.is_gemma_prose else None,
         "max_upload_bytes": MAX_UPLOAD_BYTES,
-        "max_request_bytes": 2 * MAX_UPLOAD_BYTES + 1024 * 1024,
+        "max_request_bytes": max_request_bytes(),
     }
 
 
@@ -3519,6 +3552,8 @@ async def start_pipeline(
     audio: UploadFile = File(...),
     pdf: Optional[UploadFile] = File(None),
     pdf_source_job_id: Optional[str] = Form(None),
+    revision: Optional[int] = Form(None, ge=0),
+    metadata_overrides: Optional[str] = Form(None),
     session_id: Optional[str] = Form(None),
     tops: Optional[str] = Form(None),
     options: Optional[str] = Form(None),
@@ -3555,7 +3590,19 @@ async def start_pipeline(
         if not is_allowed_pdf_file(pdf.filename, pdf.content_type):
             raise HTTPException(status_code=400, detail="Nur PDF-Dateien sind erlaubt")
 
+    initial = load_session(session_id) if session_id else None
+    prepared_revision = revision if revision is not None else (initial or {}).get("revision", 0)
     parsed_options = parse_pipeline_options(options)
+    try:
+        corrections = json.loads(metadata_overrides or "{}")
+        if not isinstance(corrections, dict) or any(
+            key not in {"committee", "location", "date", "title"} or not isinstance(value, str)
+            for key, value in corrections.items()
+        ):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Ungültige Korrektur der Sitzungsdaten")
+    parsed_options["metadata_overrides"] = corrections
     effective_mode = processing_mode or parsed_options.get('processing_mode') or (
         (load_session(session_id) or {}).get('processing_mode', 'slow') if session_id else 'slow')
     if effective_mode not in ('fast', 'slow'):
@@ -3583,7 +3630,7 @@ async def start_pipeline(
         ):
             raise HTTPException(422, 'PDF-Quelljob hat keine vollständige visuelle Quellenprüfung; neue Auswertung erforderlich')
         for document in source_job.get('documents') or []:
-            if not Path(document['path']).is_file() or durable.document(document['path'])['sha256'] != document['sha256']:
+            if not Path(document['path']).is_file() or (await run_in_threadpool(durable.document, document['path']))['sha256'] != document['sha256']:
                 raise HTTPException(409, 'PDF-Quelle fehlt oder wurde verändert')
 
     pipeline_id = str(uuid.uuid4())
@@ -3637,76 +3684,92 @@ async def start_pipeline(
         content_type=audio.content_type,
     )
     audio_path = upload_path_for(transcription_job_id, safe_audio_filename)
-    audio_size_bytes = await save_upload_with_size_limit(audio, audio_path)
+    staged = [audio_path]
+    try:
+        audio_size_bytes = await save_upload_with_size_limit(audio, audio_path)
 
-    pdf_path: str | None = None
-    if pdf is not None and pdf.filename:
-        safe_pdf_filename = normalize_upload_filename(
-            pdf.filename,
-            default_stem="agenda",
-            allowed_extensions=(".pdf",),
-            content_type=pdf.content_type,
-        )
-        pdf_destination = UPLOAD_DIR / f"{pipeline_id}-{safe_pdf_filename}"
-        await save_upload_with_size_limit(pdf, pdf_destination)
-        pdf_path = str(pdf_destination)
-        if source_extraction and durable.document(pdf_path)['sha256'] != source_extraction['document']['sha256']:
-            raise HTTPException(409, 'Hochgeladenes PDF stimmt nicht mit dem Quelljob überein')
+        pdf_path: str | None = None
+        if pdf is not None and pdf.filename:
+            safe_pdf_filename = normalize_upload_filename(
+                pdf.filename,
+                default_stem="agenda",
+                allowed_extensions=(".pdf",),
+                content_type=pdf.content_type,
+            )
+            pdf_destination = UPLOAD_DIR / f"{pipeline_id}-{safe_pdf_filename}"
+            staged.append(pdf_destination)
+            await save_upload_with_size_limit(pdf, pdf_destination)
+            pdf_path = str(pdf_destination)
+            if source_extraction and (await run_in_threadpool(durable.document, pdf_path))['sha256'] != source_extraction['document']['sha256']:
+                raise HTTPException(409, 'Hochgeladenes PDF stimmt nicht mit dem Quelljob überein')
 
-    now = time.time()
-    with JOB_LOCK:
-        jobs[transcription_job_id] = {
-            "created_at": now,
-            "updated_at": now,
-            "session_id": effective_session_id,
-            "status": JOB_STATUS_PENDING,
-            "progress": 0,
-            "message": "Audio hochgeladen, Pipeline wartet auf Verarbeitung",
-            "file_path": str(audio_path),
-            "audio_path": str(audio_path),
-            "audio_filename": safe_audio_filename,
-            "audio_content_type": audio.content_type,
-            "audio_size_bytes": audio_size_bytes,
-            "remember_speakers": remember_speakers,
-            "transcript": None,
-            "error": None,
-            "cancellation_requested": False,
-        }
-    persist_job_state(transcription_job_id)
-    save_pipeline_session(
-        effective_session_id,
-        processing_mode=effective_mode,
-        enforce_top_order=effective_order,
-        job_id=transcription_job_id,
-        tops=known_tops,
-        skipped_assignment=skip_agenda_detection,
-        current_step=0,
-    )
-
-    pipeline_job = save_pipeline_job(
-        pipeline_id,
-        {
-            "session_id": effective_session_id,
-            "transcription_job_id": transcription_job_id,
-            "status": PIPELINE_STATUS_PENDING,
-            "stage": PIPELINE_STAGE_UPLOAD,
-            "progress": 5,
-            "error": None,
-            "created_at": now,
-            "updated_at": now,
-            "result_refs": {
+        manager = await get_or_create_pipeline_manager()
+        manager.documents = [await run_in_threadpool(durable.document, path) for path in staged]
+        # No worker sees a job until the session, uploads and queue entry commit together.
+        with durable.persistence.atomic():
+            ensure_mode_change_allowed(effective_session_id)
+            current = load_session(effective_session_id)
+            if (current or {}).get("revision", 0) != prepared_revision:
+                raise HTTPException(409, "Die Sitzung wurde während der Vorbereitung geändert oder gelöscht.")
+            if pdf_source_job_id and not durable.load(pdf_source_job_id):
+                raise HTTPException(409, "PDF-Quelle wurde entfernt")
+            now = time.time()
+            recording = {
+                "created_at": now,
+                "updated_at": now,
+                "session_id": effective_session_id,
+                "status": JOB_STATUS_PENDING,
+                "progress": 0,
+                "message": "Audio hochgeladen, Pipeline wartet auf Verarbeitung",
+                "file_path": str(audio_path),
                 "audio_path": str(audio_path),
-                "pdf_path": pdf_path,
-                "known_tops": known_tops,
-                "options": parsed_options,
+                "audio_filename": safe_audio_filename,
+                "audio_content_type": audio.content_type,
+                "audio_size_bytes": audio_size_bytes,
                 "remember_speakers": remember_speakers,
-                "warnings": [],
-            },
-        },
-    )
+                "transcript": None,
+                "error": None,
+                "cancellation_requested": False,
+            }
+            save_job(transcription_job_id, recording)
+            save_pipeline_session(
+                effective_session_id,
+                processing_mode=effective_mode,
+                enforce_top_order=effective_order,
+                job_id=transcription_job_id,
+                tops=known_tops,
+                skipped_assignment=skip_agenda_detection,
+                current_step=0,
+            )
 
-    manager = await get_or_create_pipeline_manager()
-    await manager.enqueue(pipeline_id)
+            pipeline_job = save_pipeline_job(
+                pipeline_id,
+                {
+                    "session_id": effective_session_id,
+                    "transcription_job_id": transcription_job_id,
+                    "status": PIPELINE_STATUS_PENDING,
+                    "stage": PIPELINE_STAGE_UPLOAD,
+                    "progress": 5,
+                    "error": None,
+                    "created_at": now,
+                    "updated_at": now,
+                    "result_refs": {
+                        "audio_path": str(audio_path),
+                        "pdf_path": pdf_path,
+                        "known_tops": known_tops,
+                        "options": parsed_options,
+                        "remember_speakers": remember_speakers,
+                        "warnings": [],
+                    },
+                },
+            )
+
+            await manager.enqueue(pipeline_id)
+    except BaseException:
+        for path in staged:
+            remove_upload_file(str(path))
+        raise
+
     return PipelineStartResponse(
         pipeline_id=pipeline_id,
         session_id=effective_session_id,
@@ -3892,33 +3955,7 @@ async def create_or_save_session(request: SessionSaveRequest):
     line assignments, speaker display names, summaries and the linked
     transcription job. Audio bytes are not copied.
     """
-    session_id = request.session_id or str(uuid.uuid4())
-    state = model_to_dict(request)
-    state["session_id"] = session_id
-    existing = load_session(session_id)
-    for key in ("summary_style", "custom_summary_prompt"):
-        if existing and key not in request.model_fields_set:
-            state[key] = existing.get(key)
-    if existing and "enforce_top_order" not in request.model_fields_set:
-        state["enforce_top_order"] = existing.get("enforce_top_order", False)
-    if existing and state["enforce_top_order"] != existing.get("enforce_top_order", False):
-        ensure_mode_change_allowed(session_id)
-    if existing and "processing_mode" not in request.model_fields_set:
-        state["processing_mode"] = existing.get("processing_mode", "slow")
-    if existing and state['processing_mode'] != existing.get('processing_mode', 'slow'):
-        ensure_mode_change_allowed(session_id)
-    if "agenda_proposals" not in request.model_fields_set and existing:
-        state["agenda_proposals"] = session_agenda_proposals(
-            existing, load_latest_pipeline_job_for_session(session_id)
-        )
-    reconcile_pdf_source(request, state, existing, session_id)
-    state = reconcile_session_summaries(existing, state)
-    session = save_session_or_conflict(
-        session_id,
-        state,
-        request.revision,
-    )
-    return build_session_response(session)
+    return await save_existing_session(request.session_id or str(uuid.uuid4()), request)
 
 
 @app.put("/api/sessions/{session_id}", response_model=SessionResponse)
@@ -3944,7 +3981,7 @@ async def save_existing_session(session_id: str, request: SessionSaveRequest):
         )
     reconcile_pdf_source(request, state, existing, session_id)
     state = reconcile_session_summaries(existing, state)
-    session = save_session_or_conflict(session_id, state, request.revision)
+    session = save_session_or_conflict(session_id, state, request.revision if request.revision is not None else 0)
     return build_session_response(session)
 
 
@@ -4746,47 +4783,37 @@ async def stream_audio(
     if not content_type:
         content_type = "audio/mpeg"
 
-    # Handle Range requests for seeking
+    start, end = 0, file_size - 1
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, no-store"}
     if range:
-        # Parse range header: "bytes=start-end"
-        range_match = re.match(r"bytes=(\d+)-(\d*)", range)
-        if range_match:
-            start = int(range_match.group(1))
-            end = int(range_match.group(2)) if range_match.group(2) else file_size - 1
+        match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", range.strip())
+        if match and any(match.groups()):
+            left, right = match.groups()
+            if left:
+                start = int(left)
+                if right:
+                    end = min(end, int(right))
+            else:
+                start = max(0, file_size - int(right))
+        else:
+            start = file_size
+        if start > end:
+            raise HTTPException(416, "Range Not Satisfiable", headers={"Content-Range": f"bytes */{file_size}"})
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
 
-            if start >= file_size:
-                raise HTTPException(status_code=416, detail="Range Not Satisfiable")
+    def chunks():
+        with open(audio_path, "rb") as stream:
+            stream.seek(start)
+            remaining = end - start + 1
+            while remaining:
+                block = stream.read(min(remaining, 256 * 1024))
+                if not block:
+                    break
+                remaining -= len(block)
+                yield block
 
-            chunk_size = end - start + 1
-
-            with open(audio_path, "rb") as f:
-                f.seek(start)
-                data = f.read(chunk_size)
-
-            return Response(
-                content=data,
-                status_code=206,
-                headers={
-                    "Content-Range": f"bytes {start}-{end}/{file_size}",
-                    "Accept-Ranges": "bytes",
-                    "Content-Length": str(chunk_size),
-                    "Content-Type": content_type,
-                },
-            )
-
-    # Return full file if no range requested
-    with open(audio_path, "rb") as f:
-        data = f.read()
-
-    return Response(
-        content=data,
-        status_code=200,
-        headers={
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(file_size),
-            "Content-Type": content_type,
-        },
-    )
+    headers["Content-Length"] = str(end - start + 1)
+    return StreamingResponse(chunks(), status_code=206 if range else 200, media_type=content_type, headers=headers)
 
 
 @app.post("/api/summarize", response_model=SummarizeResponse)
@@ -4901,7 +4928,7 @@ async def extract_tops_endpoint(
         logger.info("Saved uploaded PDF for TOP extraction (%s bytes)", size_bytes)
 
         job = durable.submit("pdf", {"path": str(file_path.resolve()), "model": model,
-            "system_prompt": system_prompt, "processing_mode": processing_mode}, documents=[durable.document(file_path)])
+            "system_prompt": system_prompt, "processing_mode": processing_mode}, documents=[await run_in_threadpool(durable.document, file_path)])
         if respond_async:
             return Response(content=json.dumps(durable.public(job)), status_code=202,
                 media_type="application/json", headers={"Location": f"/api/model-jobs/{job['job_id']}"})
@@ -5156,10 +5183,13 @@ class DurableSubmission:
         self.kind = kind
 
     async def enqueue(self, job_id):
-        submit_legacy_job(self.kind, job_id)
+        if self.kind == "transcription":
+            await run_in_threadpool(submit_legacy_job, self.kind, job_id)
+        else:
+            submit_legacy_job(self.kind, job_id, getattr(self, "documents", None))
 
 
-def submit_legacy_job(kind, job_id):
+def submit_legacy_job(kind, job_id, documents=None):
     if durable.load(job_id):
         return
     loaders = {"pipeline": load_pipeline_job, "summary": load_summary_job, "transcription": load_job}
@@ -5170,7 +5200,8 @@ def submit_legacy_job(kind, job_id):
     refs = _pipeline_refs(old) if kind == "pipeline" else old.get("refs") or {}
     pdf = refs.get("pdf_path")
     audio = refs.get("audio_path") or old.get("file_path")
-    documents = [durable.document(path) for path in (pdf, audio) if path and Path(path).is_file()]
+    if documents is None:
+        documents = [durable.document(path) for path in (pdf, audio) if path and Path(path).is_file()]
     source_id = (((refs.get('options') or {}).get('pdf_source_extraction') or {}).get('document') or {}).get('job_id')
     if source_id:
         source_job = durable.load(source_id)
@@ -5335,7 +5366,7 @@ async def restart_session_pdf(session_id: str, request: PdfReextractRequest):
     document = session_pdf_document(session, pipeline)
     if not document or not Path(document['path']).is_file():
         raise HTTPException(410, 'Keine gespeicherte PDF-Einladung verfügbar')
-    if durable.document(document['path'])['sha256'] != document['sha256']:
+    if (await run_in_threadpool(durable.document, document['path']))['sha256'] != document['sha256']:
         raise HTTPException(409, 'Die gespeicherte PDF-Einladung wurde verändert')
     # A new durable job has separate checkpoints and really extracts the PDF again.
     job = durable.submit('pdf', {'session_id': session_id, 'path': document['path'],

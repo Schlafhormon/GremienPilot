@@ -557,7 +557,7 @@ def extract_fast_pdf(path, document, model, system_prompt):
               'und seitenübergreifende Unterordnung. Erhalte Quellen und Originalnummern.\n' +
               json.dumps(inventories, ensure_ascii=False)}], Agenda,
             lambda data: _validate(data, [p['page'] for p in pages], allow_empty=True)))
-    if hashlib.sha256(path.read_bytes()).hexdigest() != document['sha256']:
+    if durable.file_hash(path) != document['sha256']:
         raise ExtractionError('Original-PDF während Verarbeitung verändert')
     result = _result(candidate, document, [dict(page=p['page'], status='unreviewed',
         source=p['source'], text_characters=len(p['text'])) for p in pages])
@@ -575,7 +575,7 @@ def extract_agenda_data_from_pdf(pdf_path, model: Optional[str] = None, system_p
     path = Path(pdf_path)
     if not path.is_file():
         raise ExtractionError('Vorgesehenes PDF fehlt; keine Ersatzagenda erzeugt')
-    document = {'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'size_bytes': path.stat().st_size}
+    document = {'sha256': durable.file_hash(path), 'size_bytes': path.stat().st_size}
     if durable.CURRENT.get():
         document['job_id'] = durable.CURRENT.get().job_id
         document['url'] = f"/api/model-jobs/{durable.CURRENT.get().job_id}/documents/{document['sha256']}"
@@ -676,7 +676,7 @@ def extract_agenda_data_from_pdf(pdf_path, model: Optional[str] = None, system_p
             stop_reason = 'unchanged_candidate'
             break
         candidate = corrected
-    if hashlib.sha256(path.read_bytes()).hexdigest() != document['sha256']:
+    if durable.file_hash(path) != document['sha256']:
         raise ExtractionError('Original-PDF während Verarbeitung verändert')
     statuses = [{k: v for k, v in p.items() if k not in {'image', 'text'}} |
                 {'text_characters': len(p['text']), 'status': 'review_required' if issues else 'verified'} for p in pages]
