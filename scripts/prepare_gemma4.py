@@ -95,6 +95,11 @@ def download(url, target, size, checksum=None, git_oid=None, *, chunk_size=32 * 
                 with path.open('rb') as source:
                     shutil.copyfileobj(source, stream, 4 * 1024 * 1024)
         if not valid(partial):
+            # Only the assembled file has a trusted checksum. None of these
+            # full-length parts can safely be reused after a mismatch.
+            partial.unlink()
+            for path in paths:
+                path.unlink()
             raise ValueError(f'Checksum mismatch: {target.name}')
         publish()
         for path in paths:
@@ -102,9 +107,12 @@ def download(url, target, size, checksum=None, git_oid=None, *, chunk_size=32 * 
         print(f'Verified {target.name}', flush=True)
         return
     offset = partial.stat().st_size if partial.exists() else 0
-    if offset == size and valid(partial):
-        publish()
-        return
+    if offset >= size and partial.exists():
+        if valid(partial):
+            publish()
+            return
+        partial.unlink()
+        offset = 0
     request = urllib.request.Request(url, headers={'Range': f'bytes={offset}-'} if offset else {})
     print(f'Downloading {target.name} ({size / 1e9:.2f} GB, resume {offset})', flush=True)
     with urllib.request.urlopen(request, timeout=120) as response:
@@ -115,7 +123,9 @@ def download(url, target, size, checksum=None, git_oid=None, *, chunk_size=32 * 
             while block := response.read(4 * 1024 * 1024):
                 stream.write(block)
     if not valid(partial):
-        raise ValueError(f'Checksum/size mismatch: {target.name}; remove the .partial file and retry')
+        if partial.stat().st_size >= size:
+            partial.unlink()
+        raise ValueError(f'Checksum/size mismatch: {target.name}; retry download')
     publish()
     print(f'Verified {target.name}', flush=True)
 
