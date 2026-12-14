@@ -511,6 +511,20 @@ class Manager:
         self.mirror(load(ctx.job_id))
 
 
+def is_pdf(job, doc):
+    """Classify older rows using the producing step, never a generic upload alone."""
+    if "kind" in doc:
+        return doc["kind"] == "pdf"
+    path = Path(doc["path"])
+    if path.suffix.lower() != ".pdf":
+        return False
+    if job["kind"] == "pdf":
+        return True
+    refs = (job["payload"].get("legacy_snapshot") or {}).get("result_refs") or {}
+    return bool(job["kind"] == "pipeline" and refs.get("pdf_path")
+                and Path(refs["pdf_path"]).resolve() == path.resolve())
+
+
 def cleanup_documents(*, dry_run=True, now=None):
     """Explicit operator maintenance, disabled by default; never purge review/error inputs."""
     days = float(os.environ.get("MODEL_DOCUMENT_RETENTION_DAYS", "0"))
@@ -524,12 +538,13 @@ def cleanup_documents(*, dry_run=True, now=None):
         eligible = lambda job: (job['state'] in {'completed', 'cancelled'} and
             job['updated_at'] < now - days * 86400 and
             (not job['owner'] or (job['lease_until'] or 0) < now))
-        protected = {doc['path'] for job in all_jobs if not eligible(job)
-                     for doc in job['documents'] or [] if not doc.get('deleted_at')}
+        protected = {Path(doc['path']).resolve() for job in all_jobs
+                     for doc in job['documents'] or [] if not doc.get('deleted_at')
+                     and (not eligible(job) or not is_pdf(job, doc))}
         rows = [job for job in all_jobs if eligible(job)]
         for job in rows:
             for doc in job['documents']:
-                if doc.get('deleted_at') or doc['path'] in protected:
+                if doc.get('deleted_at') or Path(doc['path']).resolve() in protected:
                     continue
                 candidates.append({'job_id': job['job_id'], 'sha256': doc['sha256'], 'path': doc['path']})
                 if not dry_run:
@@ -545,7 +560,8 @@ def cleanup_documents(*, dry_run=True, now=None):
 
 def document(path):
     path = Path(path).resolve()
-    return {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+    kind = {".pdf": "pdf", ".wav": "audio", ".m4a": "audio", ".mp3": "audio"}.get(path.suffix.lower(), "unknown")
+    return {'path': str(path), 'kind': kind, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
             'retained_at': time.time(), 'deleted_at': None}
 
 

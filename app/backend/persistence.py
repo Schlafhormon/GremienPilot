@@ -1949,6 +1949,7 @@ def _referenced_upload_paths(db: sqlite3.Connection) -> set[str]:
 def delete_session(
     session_id: str,
     db_path: Path | None = None,
+    *, invalidate_jobs=None,
 ) -> dict[str, Any] | None:
     """
     Permanently delete a session and everything scoped to it (jobs, TOPs,
@@ -1968,7 +1969,7 @@ def delete_session(
     with connect(db_path) as db:
         db.execute("BEGIN IMMEDIATE")
         session = db.execute(
-            "SELECT pdf_source_job_id FROM sessions WHERE session_id = ?",
+            "SELECT job_id, pdf_source_job_id, agenda_proposals_json FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         if session is None:
@@ -1982,8 +1983,25 @@ def delete_session(
             ).fetchone():
                 raise SessionBusyError(session_id)
 
+        # Move ownership of a shared recording before the FK cascade. This also
+        # covers late attachments whose original queue payload has no session.
+        affected = {row[0] for row in db.execute(
+            "SELECT job_id FROM transcription_jobs WHERE session_id=?", (session_id,))}
+        if session["job_id"]:
+            affected.add(session["job_id"])
+        shared_audio = set()
+        for recording in affected:
+            successor = db.execute("""
+                SELECT session_id FROM sessions WHERE session_id<>? AND job_id=?
+                UNION SELECT session_id FROM pipeline_jobs WHERE session_id<>? AND transcription_job_id=?
+                LIMIT 1""", (session_id, recording, session_id, recording)).fetchone()
+            if successor:
+                shared_audio.add(recording)
+                db.execute("UPDATE transcription_jobs SET session_id=? WHERE job_id=? AND session_id=?",
+                           (successor[0], recording, session_id))
+
         job_rows = db.execute(
-            "SELECT audio_path, file_path FROM transcription_jobs WHERE session_id = ?",
+            "SELECT job_id, audio_path, file_path FROM transcription_jobs WHERE session_id = ?",
             (session_id,),
         ).fetchall()
         pipeline_rows = db.execute(
@@ -2002,8 +2020,14 @@ def delete_session(
                 (session_id, session_id),
             )
         }
-        # The PDF extraction started at upload time does not name the session.
-        pdf_source_ids = {session["pdf_source_job_id"]} - {None}
+        durable_ids.update(row["job_id"] for row in job_rows)
+        durable_ids.difference_update(shared_audio)
+        # PDF evidence may belong to a standalone extraction or to a pipeline.
+        def source_id(proposals):
+            source = (_from_json(proposals) or {}).get("source") or {}
+            return ((source.get("pdf_extraction") or {}).get("document") or {}).get("job_id")
+
+        pdf_source_ids = {session["pdf_source_job_id"], source_id(session["agenda_proposals_json"])} - {None}
         upload_paths: set[str] = set()
         for row in job_rows:
             upload_paths.update(
@@ -2017,21 +2041,22 @@ def delete_session(
             document = (refs.get("pdf_extraction") or {}).get("document") or {}
             if document.get("job_id"):
                 pdf_source_ids.add(document["job_id"])
-        pipeline_ids = [row["pipeline_job_id"] for row in pipeline_rows]
-        for source_id in pdf_source_ids:
-            # Keep an extraction another session (e.g. a fork) still uses.
-            shared = db.execute(
-                "SELECT 1 FROM sessions WHERE session_id != ? AND pdf_source_job_id = ?",
-                (session_id, source_id),
-            ).fetchone() or any(
-                source_id in (row["result_refs_json"] or "")
-                for row in db.execute(
-                    "SELECT pipeline_job_id, result_refs_json FROM pipeline_jobs"
-                )
-                if row["pipeline_job_id"] not in pipeline_ids
-            )
-            if not shared:
-                durable_ids.add(source_id)
+        shared_sources = set()
+        for row in db.execute("SELECT pdf_source_job_id, agenda_proposals_json FROM sessions WHERE session_id<>?",
+                              (session_id,)):
+            shared_sources.update((row[0], source_id(row[1])))
+        for row in db.execute("SELECT result_refs_json FROM pipeline_jobs WHERE session_id IS NOT ?", (session_id,)):
+            refs = _from_json(row[0]) or {}
+            for extraction in (refs.get("pdf_extraction"), (refs.get("options") or {}).get("pdf_source_extraction")):
+                shared_sources.add(((extraction or {}).get("document") or {}).get("job_id"))
+        for source in pdf_source_ids:
+            # An editable proposal must never authorize deletion of another job.
+            if db.execute("""SELECT 1 FROM durable_jobs d WHERE job_id=? AND
+                (kind='pdf' OR (kind='pipeline' AND NOT EXISTS
+                  (SELECT 1 FROM pipeline_jobs p WHERE p.pipeline_job_id=d.job_id AND p.session_id<>?)))""",
+                          (source, session_id)).fetchone():
+                durable_ids.add(source)
+        durable_ids.difference_update(shared_sources)
 
         durable_ids = sorted(durable_ids)
         id_marks = ", ".join("?" * len(durable_ids))
@@ -2060,6 +2085,8 @@ def delete_session(
         # Durable jobs store resolved paths, the job tables may store relative ones.
         referenced = {_resolved(path) for path in _referenced_upload_paths(db)}
 
+    if invalidate_jobs:
+        invalidate_jobs(affected)
     return {
         "upload_paths": sorted(
             path for path in upload_paths if _resolved(path) not in referenced

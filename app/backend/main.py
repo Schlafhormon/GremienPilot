@@ -1168,7 +1168,7 @@ def session_pdf_document(session, pipeline=None):
     if reference.get('job_id'):
         source = durable.load(reference['job_id'])
         document = next((d for d in (source or {}).get('documents', [])
-                         if d['sha256'] == reference.get('sha256') and not d.get('deleted_at')), None)
+                         if durable.is_pdf(source, d) and d['sha256'] == reference.get('sha256') and not d.get('deleted_at')), None)
         if document:
             return document
     # Retain access even if the pipeline failed before producing PDF results.
@@ -3944,7 +3944,12 @@ async def get_session(session_id: str):
 async def delete_session_endpoint(session_id: str):
     """Permanently delete a session, its jobs, and their uploaded files."""
     try:
-        result = delete_session(session_id)
+        def invalidate(job_ids):
+            with JOB_LOCK:
+                for job_id in job_ids:
+                    jobs.pop(job_id, None)
+
+        result = delete_session(session_id, invalidate_jobs=invalidate)
     except SessionBusyError:
         raise HTTPException(
             status_code=409,
@@ -5363,11 +5368,11 @@ if __name__ == "__main__":
 
 
 @app.get('/api/model-jobs/{job_id}/documents/{sha256}')
-async def model_job_document(job_id: str, sha256: str):
+def model_job_document(job_id: str, sha256: str):
     job = durable.load(job_id)
     if job is None:
         raise HTTPException(404, 'Job nicht gefunden')
-    document = next((doc for doc in job.get('documents') or [] if doc['sha256'] == sha256), None)
+    document = next((doc for doc in job.get('documents') or [] if doc['sha256'] == sha256 and durable.is_pdf(job, doc)), None)
     if document is None:
         raise HTTPException(404, 'Dokument nicht gefunden')
     path = Path(document['path'])
