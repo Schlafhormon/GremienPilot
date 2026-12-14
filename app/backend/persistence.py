@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 import tempfile
 import json
@@ -38,17 +38,23 @@ def get_db_path() -> Path:
     return _maintenance_path.get() or Path(os.environ.get("PERSISTENCE_DB_PATH", str(DEFAULT_DB_PATH)))
 
 
-@contextmanager
+class _ScopedConnection(sqlite3.Connection):
+    def __exit__(self, *exc):
+        try:
+            return super().__exit__(*exc)
+        finally:
+            self.close()
+
+
 def connect(db_path: Path | None = None, *, timeout: float = 5):
     if db_path is None and (active := _transaction.get()) is not None:
-        yield active
-        return
+        return nullcontext(active)
     path = db_path or get_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=timeout)) as connection, connection:
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        yield connection
+    connection = sqlite3.connect(path, timeout=timeout, factory=_ScopedConnection)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
 
 
 @contextmanager

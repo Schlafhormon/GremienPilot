@@ -57,6 +57,25 @@ function readBlobAsText(blob: Blob): Promise<string> {
 }
 
 describe('SummaryStep', () => {
+  it('shows a failed partial draft separately without replacing or releasing the previous text', async () => {
+    const user = userEvent.setup();
+    const setSummaries = vi.fn();
+    const props = { ...defaultProps, setSummaries, summariesAreFresh: false, summaryStates: {
+      0: { top_id: 'a', status: 'failed', partial_draft: { summary: 'Nicht verifizierte Neufassung',
+        review: { source_links: [], review_warnings: [{ kind: 'incomplete', message: 'Prüfung abgebrochen',
+          severity: 'warning', line_indices: [], excerpt: '' }] } } },
+    } };
+    const view = render(<SummaryStep {...props} />);
+    await user.click(screen.getByText('Unvollständigen Entwurf anzeigen'));
+    expect(screen.getByText('Prüfung abgebrochen')).toBeVisible();
+    expect(screen.getByText(defaultProps.summaries[0]!)).toBeVisible();
+    expect(screen.getByDisplayValue('Nicht verifizierte Neufassung')).toHaveAttribute('readonly');
+    expect(screen.getByRole('button', { name: 'PDF' })).toBeDisabled();
+    view.rerender(<SummaryStep {...props} summaries={{ ...props.summaries, 0: 'Eigene Korrektur' }} />);
+    expect(screen.getByText('Eigene Korrektur')).toBeVisible();
+    expect(setSummaries).not.toHaveBeenCalled();
+  });
+
   it('uses the current line of a TOP for playback and export after a preceding split', async () => {
     const user = userEvent.setup();
     const review = { source_links: [], review_warnings: [{ kind: 'test', severity: 'info',

@@ -293,6 +293,7 @@ export default function SummaryStep({
   const topLines = hasTops ? getTranscriptForTop(selectedTop) : transcript;
   const selectedReview = summaryReviews[selectedSummaryIndex];
   const selectedSummaryState = summaryStates[selectedSummaryIndex];
+  const partial = selectedSummaryState?.partial_draft;
   const staleEvidence = selectedSummaryState?.status === 'review_required' && !!selectedSummaryState.change_reasons?.length;
   const selectedWarnings = selectedReview?.review_warnings ?? [];
   const structured = selectedReview?.structured ?? null;
@@ -584,6 +585,15 @@ export default function SummaryStep({
               </div>
             )}
             <div className={`review-scroll flex-1 p-4 ${editingTop === selectedSummaryIndex ? 'flex flex-col' : ''}`} tabIndex={editingTop === selectedSummaryIndex ? undefined : 0} role="region" aria-label="Zusammenfassung">
+              {partial && editingTop !== selectedSummaryIndex && (
+                <details key={selectedSummaryIndex} className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                  <summary className="cursor-pointer font-medium">Unvollständigen Entwurf anzeigen</summary>
+                  <p className="my-2">Die Neuberechnung ist fehlgeschlagen. Die bisherige Fassung bleibt erhalten. Der folgende Entwurf ist nicht freigegeben.</p>
+                  {partial.review?.review_warnings?.map((warning, index) => <p key={index}>{warning.message}</p>)}
+                  <textarea aria-label="Unvollständiger Entwurf" rows={8} readOnly value={partial.summary}
+                    className="mt-2 w-full rounded border border-amber-300 bg-white p-2 text-gray-800" />
+                </details>
+              )}
               {editingTop === selectedSummaryIndex ? (
                 <textarea
                   autoFocus

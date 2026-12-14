@@ -129,6 +129,13 @@ def test_explicit_draft_source_can_start_pipeline_without_losing_open_review(tmp
         return SimpleNamespace(enqueue=enqueue)
     monkeypatch.setattr(main, 'get_or_create_pipeline_manager', manager)
     client = TestClient(main.app)
+    mismatch = client.post('/api/pipeline/start', files={
+        'audio': ('a.mp3', b'audio', 'audio/mpeg'), 'pdf': ('other.pdf', b'other', 'application/pdf')},
+        data={'pdf_source_job_id': source['job_id'], 'processing_mode': 'slow'})
+    assert mismatch.status_code == 409
+    assert path.exists() and not list(main.UPLOAD_DIR.iterdir())
+    with persistence.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM pipeline_jobs').fetchone()[0] == 0
     response = client.post('/api/pipeline/start', files={'audio': ('a.mp3', b'audio', 'audio/mpeg')},
         data={'pdf_source_job_id': source['job_id'], 'processing_mode': 'slow', 'agenda_use_llm': 'false'})
     assert response.status_code == 200, response.text

@@ -153,9 +153,14 @@ def test_failed_regeneration_stores_new_draft_instead_of_losing_it(monkeypatch, 
     setup_model(monkeypatch, style=style, review=fail)
     main.run_summary_job(job.summary_job_id)
     saved = persistence.load_session('gemma-session')
-    assert saved['summaries'][0] == DRAFT
+    assert saved['summaries'][0] == 'Alter Entwurf'
     assert saved['summary_states'][0]['status'] == 'failed'
-    assert saved['summary_reviews'][0]['llm_usage']['review_complete'] is False
+    draft = saved['summary_states'][0]['partial_draft']
+    assert draft['summary'] == DRAFT
+    assert draft['review']['llm_usage']['review_complete'] is False
+    restored = TestClient(main.app).get('/api/sessions/gemma-session').json()
+    assert restored['summary_states']['0']['partial_draft'] == draft
+    assert restored['summaries']['0'] == 'Alter Entwurf'
     assert persistence.load_summary_job(job.summary_job_id)['status'] == 'failed'
 
 

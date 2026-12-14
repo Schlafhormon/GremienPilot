@@ -313,6 +313,7 @@ export interface SummarySourceSnapshotLine {
 }
 
 export interface SummaryState {
+  partial_draft?: { summary: string; review?: SummaryReview };
   top_id: string;
   status: SummaryStatus | string;
   input_hash?: string;

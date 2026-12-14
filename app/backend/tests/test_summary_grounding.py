@@ -193,6 +193,8 @@ def test_joint_model_sources_are_included_but_manual_assignment_wins():
 
 
 def test_cache_binds_prompt_configuration_and_source(summary_model, monkeypatch, tmp_path):
+    # The fixture's trusted revision belongs only to its configured model.
+    monkeypatch.setenv('LLM_MODEL', 'test-model')
     monkeypatch.setenv('LLM_CACHE_DIR', str(tmp_path))
     first = generate()
     summary_model.calls.clear()

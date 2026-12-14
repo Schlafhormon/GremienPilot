@@ -2107,18 +2107,34 @@ def summary_line_indices(session: dict[str, Any], top_index: int) -> list[int]:
     original_index = original_ids.index(ids[top_index])
     identities = (usage.get('provenance') or {}).get('identities') or []
     model_ids = {item['top_id'] for item in identities if item.get('top_index') == original_index}
-    original_lines = source.get('transcript') or []
     original_assignments = result.get('assignments') or []
-    for row in usage.get('line_results') or []:
-        i = row.get('index')
-        if (type(i) is not int or i < 0 or i >= min(len(transcript), len(original_lines), len(assignments), len(original_assignments))
-                or assignments[i] is not None or original_assignments[i] is not None
-                or len(row.get('top_ids') or []) < 2 or not model_ids.intersection(row['top_ids'])):
-            continue
-        current, original = line_to_dict(transcript[i]), line_to_dict(original_lines[i])
-        if all(current.get(key) == original.get(key) for key in ('line_id', 'speaker', 'text', 'start', 'end')):
-            selected.add(i)
+    for row, index in current_agenda_rows(session, usage):
+        i = row["index"]
+        if (index < len(assignments) and assignments[index] is None
+                and i < len(original_assignments) and original_assignments[i] is None
+                and len(row.get("top_ids") or []) > 1 and model_ids.intersection(row["top_ids"])):
+            selected.add(index)
     return sorted(selected)
+
+
+def current_agenda_rows(session, usage):
+    """Match immutable detector rows by identity even after a split or merge."""
+    original = ((session.get("agenda_proposals") or {}).get("source") or {}).get("transcript") or []
+    current = [line_to_dict(line) for line in session.get("transcript") or []]
+    positions = {}
+    for index, line in enumerate(current):
+        uid = line.get("line_id")
+        if uid:
+            positions[uid] = index if uid not in positions else None
+    for row in usage.get("line_results") or []:
+        i = row.get("index")
+        if type(i) is not int or not 0 <= i < len(original):
+            continue
+        before = line_to_dict(original[i])
+        index = positions.get(before.get("line_id"))
+        if index is not None and all(current[index].get(k) == before.get(k)
+                                     for k in ("speaker", "text", "start", "end")):
+            yield row, index
 
 
 def current_summary_input(
@@ -2170,33 +2186,10 @@ def preserve_assignment_questions(result, session, source_indices):
     result.llm_usage['assignment_review_required'] = True
 
 
-def _replace_exact_labels(value: Any, replacements: dict[str, str]) -> Any:
-    effective = {
-        old: new
-        for old, new in replacements.items()
-        if old and new and old != new
-    }
-    if not effective:
-        return value
-    pattern = re.compile(
-        r"(?<!\w)(" + "|".join(
-            re.escape(item) for item in sorted(effective, key=len, reverse=True)
-        ) + r")(?!\w)"
-    )
-
-    def replace_string(text: str) -> str:
-        return pattern.sub(lambda match: effective[match.group(1)], text)
-
-    if isinstance(value, str):
-        return replace_string(value)
-    if isinstance(value, list):
-        return [_replace_exact_labels(item, effective) for item in value]
-    if isinstance(value, dict):
-        return {
-            key: _replace_exact_labels(item, effective)
-            for key, item in value.items()
-        }
-    return value
+def replace_speaker_placeholders(text, replacements):
+    """Only explicit line-leading diarization labels can be safely synchronized."""
+    return re.sub(r"(?m)^(SPEAKER_[0-9]+)(?=[: \t])",
+                  lambda match: replacements.get(match[1], match[1]), text)
 
 
 def _summary_change_reasons(
@@ -2292,12 +2285,11 @@ def reconcile_session_summaries(
 
     old_names = dict((existing or {}).get("speaker_names") or {})
     new_names = dict(state.get("speaker_names") or {})
-    speaker_replacements: dict[str, str] = {}
-    for speaker_id in set(old_names) | set(new_names):
-        old_label = _normalized_summary_text(old_names.get(speaker_id) or speaker_id)
-        new_label = _normalized_summary_text(new_names.get(speaker_id) or speaker_id)
-        if old_label != new_label:
-            speaker_replacements[old_label] = new_label
+    changed_names = {old_names.get(s) or s for s in set(old_names) | set(new_names)
+                     if (old_names.get(s) or s) != (new_names.get(s) or s)}
+    labels = [old_names.get(s) or s for s in set(old_names) | set(new_names)]
+    speaker_replacements = {s: name for s, name in new_names.items()
+                            if name and (old_names.get(s) or s) == s and labels.count(s) == 1}
 
     next_summaries: dict[int, str] = {}
     next_reviews: dict[int, Any] = {}
@@ -2310,22 +2302,14 @@ def reconcile_session_summaries(
             dict(old_states.get(old_index) or {}) if old_index is not None else {}
         )
 
-        local_replacements = dict(speaker_replacements)
+        changed_labels = set(changed_names)
         if old_index is not None and old_index < len((existing or {}).get("tops") or []):
-            old_title = str((existing or {}).get("tops", [])[old_index])
-            new_title = str(tops[index]) if index < len(tops) else old_title
-            if old_title != new_title:
-                local_replacements[old_title] = new_title
-
-        # The frontend mirrors deterministic label replacements immediately so
-        # the UI does not flicker while autosaving. Treat that exact result as
-        # reconciliation, not as a manual content edit that resets the baseline.
-        expected_summary = str(
-            _replace_exact_labels(str(old_summary or ""), local_replacements)
-        )
-        expected_review = dict(
-            _replace_exact_labels(dict(old_review or {}), local_replacements)
-        )
+            old_title = existing["tops"][old_index]
+            if index < len(tops) and old_title != tops[index]:
+                changed_labels.add(old_title)
+        expected_summary = replace_speaker_placeholders(str(old_summary or ""), speaker_replacements)
+        # Verification data and original quotes are historical evidence.
+        expected_review = deepcopy(old_review or {})
         has_requested_summary = index in requested_summaries
         has_requested_review = index in requested_reviews
         requested_summary = str(requested_summaries.get(index) or "")
@@ -2340,16 +2324,10 @@ def reconcile_session_summaries(
             and requested_review != expected_review
         )
         manually_edited = summary_was_edited or review_was_edited
-        summary = (
-            str(_replace_exact_labels(requested_summary, local_replacements))
-            if summary_was_edited
-            else expected_summary or requested_summary
-        )
-        review = (
-            dict(_replace_exact_labels(requested_review, local_replacements))
-            if review_was_edited
-            else expected_review or requested_review
-        )
+        summary = requested_summary if summary_was_edited else expected_summary or requested_summary
+        review = deepcopy(requested_review) if review_was_edited else expected_review or requested_review
+        ambiguous = any(label and re.search(r"(?<!\w)" + re.escape(label) + r"(?!\w)", summary)
+                        for label in changed_labels)
         fast_manual = (manually_edited and (old_review.get('llm_usage') or {}).get('processing_mode') == 'fast'
                        and (old_review.get('llm_usage') or {}).get('processing_complete') is True)
         gemma_prose = (review.get('structured') or {}).get('verification', {}).get('source_contract') == 'gemma-prose-review-v1'
@@ -2392,7 +2370,10 @@ def reconcile_session_summaries(
                 manual = StructuredSummary(**{key:[marked_text(item,g) for item in items]
                     for key,items in parse_summary_sections(summary).items()})
                 manual.verification = dict(old_structure.get('verification') or {})
-                manual.verification.update(processing_complete=False)
+                manual.verification.update(processing_complete=False, origin="manual_edit",
+                    generation_complete=old_structure.get("verification", {}).get("generation_complete",
+                        old_review.get("llm_usage", {}).get("processing_complete") is True and not old_review.get("error")))
+                manual.verification.pop("manual_acceptance", None)
                 for section in ('discussion','decisions','votes','action_items','open_points','uncertainties'):
                     for number,text in enumerate(getattr(manual,section)):
                         manual.evidence.append(dict(section=section,item_index=number,item_text=text,scope='unclear',
@@ -2412,7 +2393,10 @@ def reconcile_session_summaries(
                             for i in summary_line_indices(state, index)]
             if fast_manual and not gemma_prose:
                 proof.update(summary_sha256=digest(summary), source_sha256=digest(source_lines))
-            if proof.get('summary_sha256') != digest(summary) or proof.get('source_sha256') != digest(source_lines):
+            accepted = proof.get("manual_acceptance") == [digest(summary), digest(source_lines)]
+            if not accepted and proof.get('manual_acceptance'):
+                proof.pop('manual_acceptance')
+            if not accepted and (proof.get('summary_sha256') != digest(summary) or proof.get('source_sha256') != digest(source_lines)):
                 review['source_links'] = []
                 review['structured']['verification']['processing_complete'] = False
                 review['llm_usage'] = {**review.get('llm_usage', {}), 'processing_complete': False}
@@ -2423,6 +2407,12 @@ def reconcile_session_summaries(
                 review['review_warnings'] = [*[w for w in review.get('review_warnings', []) if w.get('kind') != 'verification_required'], {
                     'kind': 'verification_required', 'severity': 'warning', 'line_indices': [], 'excerpt': '',
                     'message': 'Text oder Quellen wurden geändert; die automatische Prüfung gilt für die frühere Fassung.'}]
+        if review and "original_line_indices" in (review.get("llm_usage") or {}):
+            review.setdefault("llm_usage", {})["original_line_indices"] = summary_line_indices(state, index)
+        if ambiguous and summary:
+            review["review_warnings"] = [w for w in review.get("review_warnings", []) if w.get("kind") != "label_changed"]
+            review["review_warnings"].append(dict(kind="label_changed", severity="warning", excerpt="", line_indices=[],
+                message="Name oder TOP-Titel geändert. Bitte die Formulierung im Protokoll prüfen."))
         baseline_snapshot = list(previous_state.get("source_snapshot") or [])
         baseline_hash = str(previous_state.get("input_hash") or "")
         status = str(previous_state.get("status") or "")
@@ -2451,6 +2441,10 @@ def reconcile_session_summaries(
         elif status not in {"queued", "running", "failed"}:
             status = "ready"
 
+        if summary and status == "ready" and (ambiguous or
+                (proof.get("source_contract") == "graded-sources-v1" and proof.get("origin") == "manual_edit" and not accepted)
+                or any(w.get("kind") == "label_changed" for w in review.get("review_warnings", []))):
+            status = "review_required"
         next_summaries[index] = summary
         if review:
             next_reviews[index] = review
@@ -2707,6 +2701,7 @@ def _run_summary_job(summary_job_id: str) -> None:
                     "llm_usage": getattr(result, "llm_usage", {}),
                     "duration_seconds": result.duration_seconds,
                 }
+                latest["summary_states"][target].pop("partial_draft", None)
                 latest["summary_states"][target].update(
                     top_id=top_id, status="ready", input_hash=input_hash,
                     current_input_hash=input_hash, source_snapshot=snapshot,
@@ -2747,12 +2742,16 @@ def _run_summary_job(summary_job_id: str) -> None:
                     preserve_assignment_questions(partial, latest, source_indices)
                     partial_review = build_summary_review(structured=partial.structured, summary=partial.summary,
                         lines=[{**line, 'speaker': names.get(line['speaker'], line['speaker'])} for line in lines])
-                    latest.setdefault('summaries', {})[target] = partial.summary
-                    latest.setdefault('summary_reviews', {})[target] = dict(
+                    draft_review = dict(
                         structured=partial.structured.to_dict(), source_links=[],
                         review_warnings=[w.to_dict() for w in partial_review.warnings],
                         llm_usage={**partial.llm_usage, 'original_line_indices': source_indices},
                         error=message)
+                    if latest.get("summaries", {}).get(target, "").strip():
+                        state["partial_draft"] = {"summary": partial.summary, "review": draft_review}
+                    else:
+                        latest.setdefault("summaries", {})[target] = partial.summary
+                        latest.setdefault("summary_reviews", {})[target] = draft_review
                 review = latest.setdefault("summary_reviews", {}).setdefault(target, {})
                 review["review_warnings"] = [*review.get("review_warnings", []), {
                     "kind": "summary_failed", "message": message, "severity": "error",
@@ -3030,6 +3029,9 @@ def summarize_pipeline_segments(
     speaker_names: dict[str, str] | None = None,
     source_session: dict[str, Any] | None = None,
 ) -> tuple[dict[int, str], dict[int, Any]]:
+    if source_session is None:
+        source_session = dict(transcript=transcript, tops=tops, assignments=assignments,
+                              top_ids=[f"legacy:{i}" for i in range(len(tops))])
     prior = _pipeline_refs(load_pipeline_job(pipeline_id)).get("summary_progress") or {}
     summaries, summary_reviews, bindings = {}, {}, {}
     model = options.get("summary_model") or options.get("model")
@@ -3038,7 +3040,7 @@ def summarize_pipeline_segments(
     config = get_llm_config(model).with_summary_style(options.get('summary_style'), options.get('custom_summary_prompt'))
     summary_contract = (gemma_version + ':' + config.for_protocol().public_snapshot()['config_id']
                         if config.is_gemma_prose else 'structured')
-    if source_session and prior.get("summary_contract") == summary_contract:
+    if prior.get("summary_contract") == summary_contract:
         old_indices = {value: int(key) for key, value in (prior.get("bindings") or {}).items()}
         old_reviews = {int(key): value for key, value in prior.get("summary_reviews", {}).items()}
         old_texts = {int(key): value for key, value in prior.get("summaries", {}).items()}
@@ -3225,8 +3227,7 @@ def summarize_pipeline_segments(
                     source_links=[link.to_dict() for link in review.source_links],
                     review_warnings=[w.to_dict() for w in review.warnings],llm_usage=partial.llm_usage)
 
-        if source_session:
-            bindings[top_index] = summary_binding(source_session, top_index)
+        bindings[top_index] = summary_binding(source_session, top_index)
         save_pipeline_state(pipeline_id, result_refs={
             "summary_progress": {"completed_tops": top_index + 1, "total_tops": len(tops),
                                  "summary_contract": summary_contract, "bindings": bindings,
@@ -4262,6 +4263,19 @@ async def accept_existing_summary(
         "source_links": [link.to_dict() for link in rebuilt.source_links],
         "review_warnings": [warning.to_dict() for warning in rebuilt.warnings],
     }
+    if review.get("llm_usage"):
+        review["llm_usage"]["original_line_indices"] = summary_line_indices(session, top_index)
+    proof = (structured_data or {}).get("verification") or {}
+    if proof.get("source_contract") == "graded-sources-v1" and proof.get("origin") == "manual_edit":
+        if not proof.get("generation_complete") or review.get("error"):
+            raise HTTPException(409, "Technisch unvollständige Zusammenfassung")
+        from summary_grounding import digest
+        proof["manual_acceptance"] = [digest(summary), digest([
+            format_line_for_summary(line, speaker_names) for line in lines])]
+        reviews[top_index]["llm_usage"].update(processing_complete=True, review_complete=False, origin="manual_edit")
+        reviews[top_index]["source_links"] = []
+        reviews[top_index]["review_warnings"].append(dict(kind="manual_edit", severity="warning",
+            line_indices=[], excerpt="", message="Manuell bearbeitet und übernommen. Frühere Belege gelten nicht für diesen Text."))
     states = dict(session.get("summary_states") or {})
     states[top_index] = {
         **dict(states.get(top_index) or {}),
@@ -4611,20 +4625,26 @@ async def export_protocol_endpoint(request: ProtocolExportRequest):
         if pipeline and _pipeline_refs(pipeline).get('publication_status') in {'review_draft', 'incomplete_draft'}:
             if 'Prüfentwurf' not in request.metadata.title:
                 request.metadata.title = (request.metadata.title or 'Sitzungsprotokoll') + ' – Prüfentwurf'
-            usage = ((_pipeline_refs(pipeline).get('agenda') or {}).get('llm') or {})
+            proposals = saved_session.get("agenda_proposals") or {}
+            usage = (proposals.get("result") or {}).get("llm") or ((_pipeline_refs(pipeline).get("agenda") or {}).get("llm") or {})
+            source_ids = (proposals.get("source") or {}).get("top_ids") or []
+            current_ids = saved_session.get("top_ids") or []
             for index in range(len(request.tops)):
+                if index >= len(current_ids) or current_ids[index] not in source_ids:
+                    continue
+                original = source_ids.index(current_ids[index])
                 review = request.summary_reviews.setdefault(index,{})
                 questions = list(review.get('review_warnings') or [])
                 model_ids = {i['top_id'] for i in (usage.get('provenance') or {}).get('identities',[])
-                             if i.get('top_index') == index}
-                for row in usage.get('line_results',[]):
+                             if i.get('top_index') == original}
+                for row, current_index in current_agenda_rows(saved_session, usage):
                     if row.get('grounding',{}).get('evidence_status') == 'exact':
                         continue
                     if model_ids.intersection(row.get('top_ids',[])) or not row.get('top_ids'):
                         for question in row.get('grounding',{}).get('questions',[]):
-                            message = f"Originalzeile {row['index']+1}: {question}"
+                            message = f"Originalzeile {current_index+1}: {question}"
                             if not any(q.get('message') == message for q in questions):
-                                questions.append(dict(kind='assignment_open',message=message,line_indices=[row['index']]))
+                                questions.append(dict(kind='assignment_open',message=message,line_indices=[current_index]))
                 review['review_warnings'] = questions
     if any((review.get('llm_usage') or {}).get('processing_complete') is False
            and (review.get('structured') or {}).get('verification', {}).get('source_contract') != 'gemma-prose-review-v1'
