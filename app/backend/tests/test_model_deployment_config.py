@@ -88,6 +88,48 @@ def test_kubernetes_default_endpoint_has_a_matching_internal_service():
     assert 'gemma-4-31b' in text
 
 
+@pytest.mark.parametrize("change", ["none", "revision", "unverified"])
+def test_cluster_model_identity_controls_second_attempt(monkeypatch, change):
+    import durable_jobs as jobs
+    import persistence
+
+    profile = (ROOT / 'k8s/backend/configmap.yaml').read_text(encoding="utf-8")
+    for key, value in re.findall(r'^  (LLM_[A-Z_]+): "([^"]*)"', profile, re.M):
+        monkeypatch.setenv(key, value)
+    if change == "unverified":
+        monkeypatch.setenv("LLM_MODEL_REVISION", "")
+    job = jobs.submit("agenda", {})
+    assert jobs.claim("first", 60)["attempt"] == 1
+    with persistence.connect() as db:
+        db.execute("UPDATE durable_jobs SET lease_until=0")
+    if change == "revision":
+        monkeypatch.setenv("LLM_MODEL_REVISION", "a" * 64)
+    second = jobs.claim("second", 60)
+    assert second["attempt"] == 2
+    calls = []
+    jobs.Manager(lambda row: (calls.append(row["attempt"]), "completed")).execute(second)
+    assert calls == ([2] if change == "none" else [])
+    assert jobs.load(job["job_id"])["state"] == ("completed" if change == "none" else "failed")
+
+
+def test_empty_cache_preserves_sqlite_checkpoints_without_file_access(monkeypatch):
+    from unittest.mock import patch
+    import durable_jobs as jobs
+    import llm_transport as transport
+
+    monkeypatch.setenv("LLM_CACHE_DIR", "")
+    with patch.object(transport, "Path", side_effect=AssertionError("cache accessed")):
+        transport.cache_write("key", "standalone")
+        assert transport.cache_read("key") is None
+
+    job = jobs.submit("test", {})
+    def run(_):
+        transport.cache_write("key", "persisted")
+        return transport.cache_read("key"), "completed"
+    jobs.Manager(run).execute(jobs.claim("worker", 60))
+    assert jobs.load(job["job_id"])["result"] == "persisted"
+
+
 def test_fast_agenda_budget_reaches_every_deployment_and_job_snapshot(monkeypatch):
     import durable_jobs
     name, default = 'AGENDA_FAST_OUTPUT_TOKENS', '8192'
@@ -169,5 +211,10 @@ def test_upload_limits_allow_two_gib_files_and_multipart_overhead():
     assert main.MAX_UPLOAD_BYTES==2147483648
     for path in ['.env.example','app/backend/.env.example','docker-compose.yml','k8s/backend/configmap.yaml']:
         assert '2147483648' in (ROOT/path).read_text()
-    assert 'client_max_body_size 2050M;' in (ROOT/'app/frontend/nginx.conf').read_text()
-    assert 'proxy-body-size: "2050m"' in (ROOT/'k8s/frontend/ingress.example.yaml').read_text()
+    for path in ['app/frontend/nginx.conf', 'scripts/gateway/nginx.conf']:
+        proxy = (ROOT / path).read_text()
+        assert 'client_max_body_size 0;' in proxy
+        assert 'proxy_request_buffering off;' in proxy
+    ingress = (ROOT / 'k8s/frontend/ingress.example.yaml').read_text()
+    assert 'proxy-body-size: "0"' in ingress
+    assert 'proxy-request-buffering: "off"' in ingress

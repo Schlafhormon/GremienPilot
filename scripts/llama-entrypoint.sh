@@ -9,7 +9,15 @@ if [ ! -s /models/checksums.sha256 ]; then
     exit 1
 fi
 echo '[Gemma] Pruefe Modelldateien (ca. 20 GB); auf einer Festplatte dauert dies mehrere Minuten.'
-(cd /models && sha256sum -c checksums.sha256)
+(
+    cd /models
+    if [ -n "${LLM_LOCAL_GEMMA_REVISION:-}" ]; then
+        grep -Fxq "$LLM_LOCAL_GEMMA_REVISION  weights/gemma-4-31B-it-Q4_K_M.gguf" checksums.sha256
+        grep -Eq '^[0-9a-f]{64}  weights/mmproj-F16\.gguf$' checksums.sha256
+        grep -Eq '^[0-9a-f]{64}  gemma-4-31b-protokoll-f16\.gguf$' checksums.sha256
+    fi
+    sha256sum -c checksums.sha256
+)
 echo '[Gemma] Pruefung abgeschlossen. Lade Modell und LoRA-Adapter...'
 exec /app/llama-server \
     --model /models/weights/gemma-4-31B-it-Q4_K_M.gguf \

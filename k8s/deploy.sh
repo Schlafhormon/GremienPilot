@@ -1,43 +1,58 @@
 #!/bin/bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
-
-echo "=== Deploying GremienPilot to Kubernetes ==="
-
-# 1. Create namespace
-echo "[1/4] Creating namespace..."
-kubectl apply -f namespace.yaml
-
-# 2. Apply secrets (if present)
-if [ -f "secrets/secret.yaml" ]; then
-  echo "[2/4] Applying secrets..."
-  kubectl apply -f secrets/secret.yaml
-else
-  echo "[2/4] No secrets/secret.yaml found — skipping (LLM_API_KEY will default to 'ollama')"
+cd "$(dirname "${BASH_SOURCE[0]}")"
+case "${1:-internal}" in
+    internal) profile=. ;;
+    external) profile=external ;;
+    sealed) profile=secrets ;;
+    *) echo "Usage: $0 [internal|external|sealed]" >&2; exit 2 ;;
+esac
+if [[ $profile == secrets && -f secrets/secret.yaml ]]; then
+    echo "Choose one Secret source. Remove secrets/secret.yaml before using sealed." >&2
+    exit 1
 fi
 
-# 3. Apply all resources via Kustomize
-echo "[3/4] Applying Kustomize manifests..."
-kubectl apply -k .
+# Fail before the first write for an invalid profile or unconfigured external endpoint.
+rendered=$(kubectl kustomize "$profile")
+if [[ $profile == external ]] && grep -Eq 'provider.example.invalid|replace-with-model-id' <<<"$rendered"; then
+    echo "Configure the external endpoint and model in external/kustomization.yaml." >&2
+    exit 1
+fi
 
-# 4. Wait for pods
-echo "[4/4] Waiting for pods to be ready..."
+kubectl apply -f base/namespace.yaml
+if [[ -f secrets/secret.yaml ]]; then
+    kubectl -n tops apply -f secrets/secret.yaml
+fi
+kubectl apply -k "$profile"
 
-echo "  Waiting for frontend (should be quick)..."
-kubectl wait --for=condition=ready pod -l app=tops-frontend -n tops --timeout=60s
+wait_for_rollout() {
+    kubectl -n tops rollout status "$1" --timeout="${ROLLOUT_TIMEOUT:-4h}"
+}
+if [[ $profile != external ]]; then
+    wait_for_rollout statefulset/llama
+fi
+wait_for_rollout deployment/tops-backend
+wait_for_rollout deployment/tops-frontend
 
-echo "  Waiting for backend (loading ML models — may take 3-5 minutes)..."
-kubectl wait --for=condition=ready pod -l app=tops-backend -n tops --timeout=600s
+# An envFrom change does not restart an existing pod. Never test a stale provider.
+expected=$(kubectl -n tops get configmap tops-backend-config -o 'jsonpath={.data.LLM_BASE_URL} {.data.LLM_MODEL} {.data.LLM_MODEL_REVISION}')
+actual=$(kubectl -n tops exec deployment/tops-backend -- sh -c 'printf "%s %s %s" "$LLM_BASE_URL" "$LLM_MODEL" "$LLM_MODEL_REVISION"')
+if [[ -z $expected || $expected != "$actual" ]]; then
+    echo "Model configuration differs. Restart affected workloads after active jobs finish." >&2
+    exit 1
+fi
+if [[ $profile != external ]]; then
+    digest=$(kubectl -n tops exec statefulset/llama -- printenv LLM_MODEL_REVISION)
+    if [[ ! $digest =~ ^[0-9a-f]{64}$ || ${expected##* } != "$digest" ]]; then
+        echo "llama revision differs. Verify the GGUF and restart the StatefulSet." >&2
+        exit 1
+    fi
+fi
 
-echo ""
-echo "=== Deployment complete! ==="
-echo ""
-echo "Verify:"
-echo "  kubectl get pods -n tops"
-echo "  kubectl logs -f -n tops -l app=tops-backend"
-echo ""
-echo "Port-forward to test locally:"
-echo "  kubectl port-forward -n tops svc/tops-frontend 3000:80"
-echo "  Open http://localhost:3000"
+# The nginx container must serve the UI and proxy health and the configured model check.
+for path in / /health /api/llm/diagnostics; do
+    kubectl -n tops exec deployment/tops-frontend -- wget -q -T 45 -O /dev/null "http://127.0.0.1$path"
+done
+
+echo "Deployment ready. Local access: kubectl port-forward -n tops svc/tops-frontend 3000:80"

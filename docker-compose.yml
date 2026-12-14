@@ -10,7 +10,7 @@ services:
     # Keep the public port and maintenance page available while web is replaced.
     image: nginx:1.31.9-alpine@sha256:90b6bd2aec278b16b98221d64deb1d6d35d164567f507ab0716e6053878315aa
     ports:
-      - "${FRONTEND_PORT:-3000}:80"
+      - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-3000}:80"
     volumes:
       - ./scripts/gateway:/etc/nginx/gremienpilot:ro
       - update_state:/updates:ro
@@ -21,7 +21,9 @@ services:
 
   web:
     image: ${FRONTEND_IMAGE:-gremienpilot-frontend:gemma4-lora}
-    build: ./app/frontend
+    build:
+      context: ./app/frontend
+      secrets: [custom_ca]
     depends_on:
       - backend
     restart: unless-stopped
@@ -47,8 +49,9 @@ services:
       context: ./app/backend
       args:
         PRECACHE_MODELS: ${PROTOKOLL_PRECACHE_MODELS:-0}
+      secrets: [hf_token, custom_ca]
     ports:
-      - "${BACKEND_PORT:-8010}:8010"
+      - "127.0.0.1:${BACKEND_PORT:-8010}:8010"
     environment:
       - WHISPER_MODEL=${WHISPER_MODEL:-large-v2}
       - WHISPER_DEVICE=${WHISPER_DEVICE:-cpu}
@@ -103,11 +106,12 @@ services:
       - LLM_IMAGE_TOKENS=${LLM_IMAGE_TOKENS:-}
       - LLM_TOKENIZER_PATH=${LLM_TOKENIZER_PATH:-}
       - LLM_TOKENIZER_MODEL=${LLM_TOKENIZER_MODEL:-}
-      - LLM_MODEL_REVISION=${LLM_MODEL_REVISION:-38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84}
+      - LLM_MODEL_REVISION=${LLM_MODEL_REVISION-}
+      - LLM_LOCAL_GEMMA_REVISION=38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84
       - LLM_OLLAMA_NATIVE=${LLM_OLLAMA_NATIVE:-}
       - LLM_CONTEXT_TOKENS=${LLM_CONTEXT_TOKENS:-16384}
       - LLM_CPU_THREADS=${LLM_CPU_THREADS:-}
-      - LLM_CACHE_DIR=${LLM_CACHE_DIR:-/app/data/llm-cache}
+      - LLM_CACHE_DIR=${LLM_CACHE_DIR-/app/data/llm-cache}
       - LLM_AUDIT_DIR=${LLM_AUDIT_DIR:-}
       - LLM_REASONING_EFFORT=${LLM_REASONING_EFFORT:-}
       - LLM_FAST_REASONING_EFFORT=${LLM_FAST_REASONING_EFFORT:-}
@@ -178,6 +182,7 @@ services:
       - ./data/gemma4:/models:ro
       - ./scripts/llama-entrypoint.sh:/llama-entrypoint.sh:ro
     environment:
+      - LLM_LOCAL_GEMMA_REVISION=38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84
       - LLM_CONTEXT_TOKENS=${LLM_CONTEXT_TOKENS:-16384}
       - LLM_GPU_LAYERS=${LLM_GPU_LAYERS:-0}
       - LLM_CPU_THREADS=${LLM_CPU_THREADS:-}
@@ -190,6 +195,13 @@ services:
       retries: 60
       start_period: 4h # Checksum verification and slow CPU model loading
     restart: unless-stopped
+
+secrets:
+  hf_token:
+    environment: HF_TOKEN
+  # The empty tracked file disables custom CA import unless explicitly configured.
+  custom_ca:
+    file: ${CUSTOM_CA_FILE:-./.certs/.gitkeep}
 
 volumes:
   update_state:

@@ -16,9 +16,25 @@ spec:
       containers:
         - name: llama
           image: ghcr.io/ggml-org/llama.cpp:server-b11429
-          command: ["/bin/sh", "-c"]
+          env:
+            - name: LLM_MODEL_REVISION
+              valueFrom:
+                configMapKeyRef:
+                  name: tops-backend-config
+                  key: LLM_MODEL_REVISION
+          command: ["/bin/sh", "-ec"]
           args:
-            - 'cd /app && /app/llama-server --version && (cd /models && sha256sum -c checksums.sha256) && exec /app/llama-server "$@"'
+            - |
+              cd /app
+              /app/llama-server --version
+              (
+                cd /models
+                grep -Fxq "$LLM_MODEL_REVISION  weights/gemma-4-31B-it-Q4_K_M.gguf" checksums.sha256
+                grep -Eq '^[0-9a-f]{64}  weights/mmproj-F16\.gguf$' checksums.sha256
+                grep -Eq '^[0-9a-f]{64}  gemma-4-31b-protokoll-f16\.gguf$' checksums.sha256
+                sha256sum -c checksums.sha256
+              )
+              exec /app/llama-server "$@"
             - '--'
             - --model
             - /models/weights/gemma-4-31B-it-Q4_K_M.gguf
@@ -70,6 +86,7 @@ spec:
           volumeMounts:
             - name: models
               mountPath: /models
+              readOnly: true
   volumeClaimTemplates:
     - metadata:
         name: models

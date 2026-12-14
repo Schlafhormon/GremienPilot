@@ -16,17 +16,23 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: ghcr.io/aihpi/pilotproject-protokollierungsassistenz/frontend:sha-74353f6
+          image: gremienpilot-frontend:gemma4-lora
           ports:
             - containerPort: 80
-          env:
-            - name: NGINX_RESOLVER
-              value: "rke2-coredns-rke2-coredns.kube-system.svc.k8s.test.sci.hpi.de"
-            - name: NGINX_BACKEND
-              value: "backend.tops.svc.cluster.local:8010"
+          # nginx's dynamic resolver does not expand search domains. Both
+          # values must use the DNS settings of this pod, also on custom domains.
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              resolver=$(awk '$1=="nameserver" { print $2; exit }' /etc/resolv.conf)
+              suffix=$(awk '$1=="search" { for (i=2; i<=NF; i++) if ($i ~ /^[^.]+\.svc\./) { print $i; exit } }' /etc/resolv.conf)
+              test -n "$resolver" && test -n "$suffix" || { echo "Missing cluster DNS configuration" >&2; exit 1; }
+              case "$resolver" in *:*) resolver="[$resolver]";; esac
+              export NGINX_RESOLVER="$resolver" NGINX_BACKEND="backend.$suffix:8010"
+              exec /docker-entrypoint.sh nginx -g 'daemon off;'
           readinessProbe:
             httpGet:
-              path: /
+              path: /health
               port: 80
             periodSeconds: 5
             timeoutSeconds: 3

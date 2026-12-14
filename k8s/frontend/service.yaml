@@ -5,7 +5,7 @@ metadata:
   labels:
     app: tops-frontend
 spec:
-  type: LoadBalancer
+  type: ClusterIP
   selector:
     app: tops-frontend
   ports:

@@ -16,9 +16,6 @@ spec:
       labels:
         app: tops-backend
     spec:
-      runtimeClassName: nvidia
-      nodeSelector:
-        accelerator: a30
       initContainers:
         - name: init-backend-data
           image: busybox:1.36
@@ -28,7 +25,7 @@ spec:
               mountPath: /storage
       containers:
         - name: backend
-          image: ghcr.io/aihpi/pilotproject-protokollierungsassistenz/backend:sha-74353f6-gpu
+          image: gremienpilot-backend:gpu-gemma4-lora
           ports:
             - containerPort: 8010
           volumeMounts:
@@ -42,6 +39,12 @@ spec:
             - configMapRef:
                 name: tops-backend-config
           env:
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: tops-secret
+                  key: HF_TOKEN
+                  optional: true
             - name: LLM_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -59,7 +62,7 @@ spec:
               port: 8010
             initialDelaySeconds: 30
             periodSeconds: 10
-            failureThreshold: 30
+            failureThreshold: 1440
           readinessProbe:
             httpGet:
               path: /health

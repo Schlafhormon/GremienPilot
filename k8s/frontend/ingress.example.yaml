@@ -3,10 +3,14 @@ kind: Ingress
 metadata:
   name: tops-frontend
   annotations:
-    nginx.ingress.kubernetes.io/proxy-body-size: "2050m"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
     nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
 spec:
   ingressClassName: nginx
+  tls:
+    - hosts: [tops.example.org]
+      secretName: tops-frontend-tls
   rules:
     - host: tops.example.org
       http:
