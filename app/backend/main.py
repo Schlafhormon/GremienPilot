@@ -723,6 +723,7 @@ class SessionSaveRequest(BaseModel):
 
 
 class SessionResponse(BaseModel):
+    remember_speakers: bool = False
     summary_style: Optional[Literal["gemma4-lora", "gemma4-custom"]] = None
     custom_summary_prompt: Optional[str] = None
     enforce_top_order: StrictBool = False
@@ -881,11 +882,13 @@ class SpeakerMatchDiagnosticResponse(BaseModel):
 
 
 class SpeakerObservationConfirmRequest(BaseModel):
+    revision: Optional[int] = None
     profile_id: Optional[str] = None
     confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
 
 
 class SpeakerObservationManualRequest(BaseModel):
+    revision: Optional[int] = None
     local_speaker_id: str = Field(..., min_length=1)
     profile_id: Optional[str] = None
     display_name: Optional[str] = Field(None, min_length=1)
@@ -1238,6 +1241,7 @@ def build_session_response(session: dict[str, Any]) -> SessionResponse:
             summary_states.setdefault(top_index, fallback_state)
 
     return SessionResponse(
+        remember_speakers=bool((job or {}).get("remember_speakers")),
         summary_style=session.get("summary_style"),
         custom_summary_prompt=session.get("custom_summary_prompt"),
         pdf_source_job_id=session.get('pdf_source_job_id'),
@@ -1431,7 +1435,7 @@ def apply_profile_display_name_to_session(
     return save_session(
         session["session_id"],
         updated_session,
-        bump_revision=False,
+        expected_revision=session["revision"],
     )
 
 
@@ -1529,10 +1533,7 @@ def create_speaker_suggestion_observations(
     if not matches:
         return
 
-    existing_observations = load_speaker_observations(
-        job_id=job_id,
-        session_id=session_id,
-    )
+    existing_observations = load_speaker_observations(session_id=session_id)
     existing_keys = {
         (
             observation.get("local_speaker_id"),
@@ -1551,7 +1552,7 @@ def create_speaker_suggestion_observations(
         if match.local_speaker_id in accepted_local_speakers:
             continue
         key = (match.local_speaker_id, match.profile_id, "suggested")
-        if key in existing_keys:
+        if key in existing_keys or (match.local_speaker_id, match.profile_id, "rejected") in existing_keys:
             continue
         save_speaker_observation(
             job_id=job_id,
@@ -1739,7 +1740,7 @@ def backfill_speaker_profile_embeddings(
     for observation in observations:
         job_id = observation["job_id"]
         try:
-            if not load_job_speaker_embeddings(job_id) and job_id not in processed_jobs:
+            if not load_job_speaker_embedding(job_id, observation["local_speaker_id"]) and job_id not in processed_jobs:
                 job = load_job(job_id)
                 if job is None:
                     raise RuntimeError("Job nicht gefunden")
@@ -1747,7 +1748,8 @@ def backfill_speaker_profile_embeddings(
                     job,
                     models=models,
                 )
-                persist_job_speaker_embeddings(job_id, embeddings)
+                requested = {row["local_speaker_id"] for row in observations if row["job_id"] == job_id}
+                persist_job_speaker_embeddings(job_id, [e for e in embeddings if e.local_speaker_id in requested])
                 processed_jobs.add(job_id)
 
             result = add_job_embedding_to_profile(
@@ -1780,6 +1782,9 @@ def refresh_speaker_suggestions_for_session(
     job_id: str,
     session_id: str,
 ) -> None:
+    job = load_job(job_id)
+    if not job or not job.get("remember_speakers") or job.get("session_id") != session_id:
+        return
     local_embeddings = load_local_speaker_embeddings_from_job(job_id)
     create_speaker_suggestion_observations(
         job_id=job_id,
@@ -4412,9 +4417,22 @@ async def confirm_session_speaker_observation(
     observation_id: int,
     request: SpeakerObservationConfirmRequest | None = None,
 ):
-    """Confirm a suggested speaker-profile match after user review."""
-    session = get_required_session(session_id)
+    """Publish the mapping, revision and references in one transaction."""
+    with durable.persistence.atomic():
+        session = get_required_session(session_id)
+        check_speaker_revision(session, request)
+        return confirm_observation(session_id, observation_id, session, request)
+
+
+def check_speaker_revision(session, request):
+    if request and request.revision is not None and request.revision != session["revision"]:
+        raise HTTPException(409, "Sitzung wurde inzwischen bearbeitet. Bitte erneut laden.")
+
+
+def confirm_observation(session_id, observation_id, session, request):
     observation = get_observation_for_session(session_id, observation_id)
+    if observation["job_id"] != session.get("job_id") or not load_job(observation["job_id"]):
+        raise HTTPException(409, "Observation gehört nicht zur aktuellen Aufnahme")
     if observation.get("status") == "rejected":
         raise HTTPException(
             status_code=409,
@@ -4519,55 +4537,65 @@ async def unassign_session_speaker_observation(session_id: str, observation_id: 
     "/api/sessions/{session_id}/speaker-observations/manual",
     response_model=SpeakerObservationResponse,
 )
-async def create_manual_speaker_observation(
+def create_manual_speaker_observation(
     session_id: str,
     request: SpeakerObservationManualRequest,
 ):
-    """Manually link a local speaker to an active or newly created profile."""
+    """Compute an optional reference off the event loop, then recheck before saving."""
     session = get_required_session(session_id)
-    local_speaker_id = request.local_speaker_id.strip()
-    ensure_local_speaker_exists(session, local_speaker_id)
-    ensure_no_accepted_local_mapping(session_id, local_speaker_id)
-
+    check_speaker_revision(session, request)
+    local_id = request.local_speaker_id.strip()
+    ensure_local_speaker_exists(session, local_id)
+    ensure_no_accepted_local_mapping(session_id, local_id)
     if bool(request.profile_id) == bool(request.display_name):
-        raise HTTPException(
-            status_code=400,
-            detail="Genau eines von profile_id oder display_name ist erforderlich",
-        )
-
-    profile = (
+        raise HTTPException(400, "Genau eines von profile_id oder display_name ist erforderlich")
+    if request.profile_id:
         get_required_active_profile(request.profile_id)
-        if request.profile_id
-        else create_speaker_profile(
-            validate_display_name(request.display_name or ""),
-            scope=request.scope,
-        )
-    )
+    job_id = session.get("job_id")
+    job = load_job(job_id) if job_id else None
+    if not job:
+        raise HTTPException(409, "Session hat keinen gültigen Transkriptionsjob")
+    if request.observation_id is not None:
+        ensure_matching_observation(session_id, request.observation_id, local_id, job_id)
 
+    references = []
+    models = getattr(app.state, "models", None)
+    if models and not load_job_speaker_embedding(job_id, local_id) and speaker_embedding_config_from_env().enabled:
+        try:
+            selected = [line for line in job["transcript"] or [] if line["speaker"] == local_id]
+            embeddings = extract_job_speaker_embeddings_from_transcript({**job, "transcript": selected}, models=models)
+            references = [item for item in embeddings if item.local_speaker_id == local_id]
+        except Exception as exc:
+            logger.warning("Manual speaker reference unavailable (%s)", type(exc).__name__)
+
+    with durable.persistence.atomic():
+        current = get_required_session(session_id)
+        if current["revision"] != session["revision"] or current.get("job_id") != job_id or not load_job(job_id):
+            raise HTTPException(409, "Sitzung wurde inzwischen bearbeitet. Bitte erneut laden.")
+        ensure_no_accepted_local_mapping(session_id, local_id)
+        persist_job_speaker_embeddings(job_id, references)
+        return link_manual_speaker(current, local_id, job_id, request)
+
+
+def ensure_matching_observation(session_id, observation_id, local_id, job_id):
+    existing = get_observation_for_session(session_id, observation_id)
+    if existing["local_speaker_id"] != local_id or existing["job_id"] != job_id:
+        raise HTTPException(409, "Observation gehört zu einem anderen lokalen Sprecher oder einer anderen Aufnahme")
+
+
+def link_manual_speaker(session, local_speaker_id, job_id, request):
+    session_id = session["session_id"]
     observation_id = request.observation_id
     if observation_id is not None:
-        existing = get_observation_for_session(session_id, observation_id)
-        if existing["local_speaker_id"] != local_speaker_id:
-            raise HTTPException(
-                status_code=409,
-                detail="Observation gehört zu einem anderen lokalen Sprecher",
-            )
-        job_id = existing["job_id"]
-    else:
-        job_id = session.get("job_id")
-        if not job_id or load_job(job_id) is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Session hat keinen gültigen Transkriptionsjob",
-            )
-        for existing in load_speaker_observations(session_id=session_id):
-            if (
-                existing["local_speaker_id"] == local_speaker_id
-                and existing.get("profile_id") == profile["profile_id"]
-                and existing.get("status") == "suggested"
-            ):
+        ensure_matching_observation(session_id, observation_id, local_speaker_id, job_id)
+    profile = (get_required_active_profile(request.profile_id) if request.profile_id
+               else create_speaker_profile(validate_display_name(request.display_name or ""), scope=request.scope))
+    if observation_id is None:
+        for existing in load_speaker_observations(session_id=session_id, job_id=job_id):
+            if (existing["local_speaker_id"] == local_speaker_id
+                    and existing.get("profile_id") == profile["profile_id"]
+                    and existing.get("status") == "suggested"):
                 observation_id = existing["observation_id"]
-                job_id = existing["job_id"]
                 break
 
     manual = save_speaker_observation(
@@ -5153,14 +5181,16 @@ def run_transcription(
             )
             logger.info(f"[Job {job_id}] Progress: {progress}% - {message}")
 
-        result = transcribe_audio(file_path, models, progress_callback)
+        remember = bool(job.get("remember_speakers"))
+        result = transcribe_audio(file_path, models, progress_callback,
+                                  **({"remember_speakers": True} if remember else {}))
 
         if is_job_cancelled(job_id):
             raise CancellationRequested()
 
         transcript = result.transcript
         transcript_line_count = len(transcript)
-        speaker_embeddings = getattr(result, "speaker_embeddings", None) or []
+        speaker_embeddings = (getattr(result, "speaker_embeddings", None) or []) if remember else []
 
         try:
             persist_job_speaker_embeddings(job_id, speaker_embeddings)

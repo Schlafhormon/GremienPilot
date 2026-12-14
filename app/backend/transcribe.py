@@ -338,8 +338,11 @@ def transcribe_audio(
     file_path: str,
     models: TranscriptionModels,
     progress_callback: Optional[Callable[[int, str], None]] = None,
+    *, remember_speakers: bool = False,
 ) -> TranscriptionResult:
     with transcription_model_session(models, progress_callback):
+        if remember_speakers:
+            return _transcribe_audio(file_path, models, progress_callback, remember_speakers=True)
         return _transcribe_audio(file_path, models, progress_callback)
 
 
@@ -389,6 +392,7 @@ def _transcribe_audio(
     file_path: str,
     models: TranscriptionModels,
     progress_callback: Optional[Callable[[int, str], None]] = None,
+    *, remember_speakers: bool = False,
 ) -> TranscriptionResult:
     """
     Transcribe audio file with speaker diarization using WhisperX.
@@ -456,16 +460,13 @@ def _transcribe_audio(
         diarize_segments = models.diarize_pipeline(audio)
         logger.info("Diarization complete")
 
-        logger.info("Extracting local speaker embeddings...")
-        speaker_embeddings = extract_local_speaker_embeddings(
-            audio=audio,
-            diarize_segments=diarize_segments,
-            embedding_inference=getattr(models, "speaker_embedding_inference", None),
-        )
-        logger.info(
-            "Extracted speaker embeddings for %s local speakers",
-            len(speaker_embeddings),
-        )
+        speaker_embeddings = []
+        if remember_speakers:
+            speaker_embeddings = extract_local_speaker_embeddings(
+                audio=audio,
+                diarize_segments=diarize_segments,
+                embedding_inference=getattr(models, "speaker_embedding_inference", None),
+            )
 
         if progress_callback:
             progress_callback(85, "Sprecher und Zeitmarken werden übernommen...")

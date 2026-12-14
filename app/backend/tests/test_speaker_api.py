@@ -519,10 +519,13 @@ def test_explicit_profile_action_persists_multiple_reference_embeddings_with_lim
     assert "source_segment" in profile_embeddings[0]["metadata"]
 
 
+@pytest.mark.parametrize("consent", [False, True])
 def test_speaker_suggestions_are_recomputed_after_profile_is_saved(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, consent
 ):
     session_id = setup_speaker_session(tmp_path, monkeypatch)
+    with persistence.connect() as db:
+        db.execute("UPDATE transcription_jobs SET remember_speakers=?", (consent,))
     persistence.save_job_speaker_embedding(
         job_id="job-speakers",
         local_speaker_id="SPEAKER_00",
@@ -550,9 +553,16 @@ def test_speaker_suggestions_are_recomputed_after_profile_is_saved(
         session_id=session_id,
         status="suggested",
     )
-    assert [(item["local_speaker_id"], item["profile_id"]) for item in observations] == [
-        ("SPEAKER_01", manual.json()["profile_id"])
-    ]
+    assert [(item["local_speaker_id"], item["profile_id"]) for item in observations] == (
+        [("SPEAKER_01", manual.json()["profile_id"])] if consent else [])
+    assert client.get(f"/api/sessions/{session_id}").json()["remember_speakers"] is consent
+    if consent:
+        url = f"/api/sessions/{session_id}/speaker-observations"
+        assert client.post(f"{url}/{observations[0]['observation_id']}/reject").status_code == 200
+        main.refresh_speaker_suggestions_for_session(job_id="job-speakers", session_id=session_id)
+        assert not persistence.load_speaker_observations(session_id=session_id, status="suggested")
+        assert client.post(url + "/manual", json={"local_speaker_id": "SPEAKER_01",
+                           "profile_id": manual.json()["profile_id"]}).status_code == 200
 
 
 def test_speaker_match_diagnostics_report_no_profile_and_below_threshold(
@@ -725,3 +735,72 @@ def test_reading_speaker_observations_does_not_create_profiles(tmp_path, monkeyp
     assert response.status_code == 200
     assert response.json() == []
     assert client.get("/api/speaker-profiles").json() == []
+
+
+@pytest.mark.parametrize("confirm", [False, True])
+def test_profile_mapping_advances_revision_and_rejects_stale_client(tmp_path, monkeypatch, confirm):
+    sid = setup_speaker_session(tmp_path, monkeypatch)
+    client = TestClient(main.app)
+    path = "/api/sessions/" + sid
+    old = client.get(path).json()
+    profile = persistence.create_speaker_profile("Test")
+    suggested = persistence.save_speaker_observation(job_id="job-speakers", session_id=sid,
+        local_speaker_id="SPEAKER_00", profile_id=profile["profile_id"], confidence=.9, status="suggested")
+    url = path + "/speaker-observations/" + (f"{suggested['observation_id']}/confirm" if confirm else "manual")
+    payload = dict(local_speaker_id="SPEAKER_00", profile_id=profile["profile_id"])
+    assert client.post(url, json=dict(payload, revision=old["revision"]-1)).status_code == 409
+    assert client.post(url, json=dict(payload, revision=old["revision"])).status_code == 200
+    assert client.put(path, json=old).status_code == 409
+    saved = client.get(path).json()
+    assert saved["revision"] == old["revision"] + 1 and saved["speaker_names"]["SPEAKER_00"] == "Test"
+
+
+@pytest.mark.parametrize("reason", ["missing", "foreign", "no-job", "rollback"])
+def test_failed_manual_link_keeps_database_unchanged(tmp_path, monkeypatch, reason):
+    sid = setup_speaker_session(tmp_path, monkeypatch)
+    client = TestClient(main.app, raise_server_exceptions=False)
+    payload = dict(local_speaker_id="SPEAKER_00", display_name="New")
+    if reason == "missing":
+        payload["observation_id"] = 99999
+    elif reason == "foreign":
+        persistence.save_session("foreign", {"job_id":"job-speakers"})
+        payload["observation_id"] = persistence.save_speaker_observation(job_id="job-speakers",
+            session_id="foreign", local_speaker_id="SPEAKER_00", status="suggested")["observation_id"]
+    elif reason == "no-job":
+        persistence.save_session(sid, {**persistence.load_session(sid), "job_id": None})
+    else:
+        def fail(**kwargs):
+            raise OSError("disk")
+        monkeypatch.setattr(main, "add_job_embedding_to_profile", fail)
+
+    def totals():
+        with persistence.connect() as db:
+            return [db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0] for table in
+                    ("speaker_profiles", "speaker_observations", "speaker_embeddings", "job_speaker_embeddings")]
+    before = totals()
+    old = persistence.load_session(sid)
+    response = client.post(f"/api/sessions/{sid}/speaker-observations/manual", json=payload)
+    assert response.status_code == {"missing":404,"foreign":404,"no-job":409,"rollback":500}[reason]
+    assert totals() == before and persistence.load_session(sid) == old
+
+
+def test_manual_embedding_stays_local_to_requested_voice_until_last_reference(tmp_path, monkeypatch):
+    from speaker_recognition import LocalSpeakerEmbedding
+    sid = setup_speaker_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(main.app.state, "models", object(), raising=False)
+
+    def extract(job, **kwargs):
+        assert {line["speaker"] for line in job["transcript"]} == {"SPEAKER_00"}
+        return [LocalSpeakerEmbedding(f"SPEAKER_0{i}", [1,0], "test", .9) for i in [0,1]]
+    monkeypatch.setattr(main, "extract_job_speaker_embeddings_from_transcript", extract)
+    client = TestClient(main.app)
+    response = client.post(f"/api/sessions/{sid}/speaker-observations/manual",
+                           json=dict(local_speaker_id="SPEAKER_00", display_name="New"))
+    assert response.status_code == 200
+    assert [v["local_speaker_id"] for v in persistence.load_job_speaker_embeddings("job-speakers")] == ["SPEAKER_00"]
+    assert len(persistence.load_speaker_embeddings(response.json()["profile_id"])) == 1
+    persistence.save_session("copy", {"job_id":"job-speakers"})
+    assert client.delete("/api/sessions/" + sid).status_code == 200
+    assert persistence.load_job_speaker_embeddings("job-speakers")
+    assert client.delete("/api/sessions/copy").status_code == 200
+    assert not persistence.load_job_speaker_embeddings("job-speakers")

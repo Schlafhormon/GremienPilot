@@ -256,7 +256,7 @@ def test_transcription_creates_reviewable_speaker_suggestions(
         quality=1.0,
     )
 
-    def fake_transcribe(file_path, models, progress_callback=None):
+    def fake_transcribe(file_path, models, progress_callback=None, *, remember_speakers=False):
         return SimpleNamespace(
             transcript=[
                 {
@@ -298,6 +298,7 @@ def test_transcription_creates_reviewable_speaker_suggestions(
         )
         body = client.get(f"/api/transcribe/{job_id}").json()
 
+    assert persistence.load_job_speaker_embeddings(job_id)
     assert body["speaker_suggestions"] == [
         {
             "observation_id": 1,
@@ -332,7 +333,7 @@ def test_transcription_does_not_suggest_global_speakers_without_opt_in(
     monkeypatch.setattr(
         main,
         "transcribe_audio",
-        lambda file_path, models, progress_callback=None: SimpleNamespace(
+        lambda file_path, models, progress_callback=None, **options: SimpleNamespace(
             transcript=[
                 {
                     "speaker": "SPEAKER_00",
@@ -367,6 +368,7 @@ def test_transcription_does_not_suggest_global_speakers_without_opt_in(
         )
         body = client.get(f"/api/transcribe/{job_id}").json()
 
+    assert not persistence.load_job_speaker_embeddings(job_id)
     assert body["speaker_suggestions"] in (None, [])
     assert persistence.load_speaker_observations(
         job_id=job_id,
@@ -389,7 +391,7 @@ def test_archived_speaker_profiles_are_not_suggested(tmp_path, monkeypatch):
     monkeypatch.setattr(
         main,
         "transcribe_audio",
-        lambda file_path, models, progress_callback=None: SimpleNamespace(
+        lambda file_path, models, progress_callback=None, **options: SimpleNamespace(
             transcript=[
                 {
                     "speaker": "SPEAKER_00",

@@ -217,9 +217,9 @@ def test_session_setting_migrates_persists_and_is_inherited_by_reassignment(monk
         db.execute('ALTER TABLE sessions DROP COLUMN enforce_top_order')
     persistence.init_db()
     assert persistence.load_session(sid)['enforce_top_order'] is False
-    saved = client.put(f'/api/sessions/{sid}', json={'enforce_top_order': True}).json()
+    saved = client.put(f'/api/sessions/{sid}', json={'revision': old['revision'], 'enforce_top_order': True}).json()
     assert saved['enforce_top_order'] is True
-    assert client.put(f'/api/sessions/{sid}', json={}).json()['enforce_top_order'] is True
+    assert client.put(f'/api/sessions/{sid}', json={'revision': saved['revision']}).json()['enforce_top_order'] is True
     assert client.get(f'/api/sessions/{sid}').json()['enforce_top_order'] is True
     response = client.post('/api/agenda-detection/jobs', json={'session_id': sid,
         'tops': TITLES, 'top_ids': IDS, 'transcript': [{'speaker': 'M', 'text': 'Original', 'line_id': 'l1', 'start': 0, 'end': 1}]})
