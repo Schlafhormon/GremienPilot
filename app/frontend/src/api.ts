@@ -40,6 +40,13 @@ export class SessionConflictError extends Error {
   }
 }
 
+export class SessionNotFoundError extends SessionConflictError {
+  constructor() {
+    super('Diese Sitzung wurde gelöscht oder ist nicht mehr verfügbar.');
+    this.name = 'SessionNotFoundError';
+  }
+}
+
 export async function openRetainedPipelineResult(pipelineId: string): Promise<SessionResponse> {
   const response = await fetch(`${API_BASE}/api/pipeline/${encodeURIComponent(pipelineId)}/draft-session`, {
     method: 'POST',
@@ -378,12 +385,14 @@ export async function saveSession(
 
   if (response.status === 409) {
     const error = await response.json().catch(() => ({}));
+    if (error.detail?.actual_revision === 0 && payload.revision) throw new SessionNotFoundError();
     throw new SessionConflictError(
       error.detail?.message || "Diese Sitzung wurde zwischenzeitlich geändert.",
       error.detail?.actual_revision
     );
   }
 
+  if (response.status === 404) throw new SessionNotFoundError();
   if (!response.ok) {
     const error = await response.json();
     throw new Error(error.detail || "Fehler beim Speichern der Sitzung");
@@ -440,6 +449,7 @@ export async function deleteSession(sessionId: string): Promise<void> {
 export async function loadSession(sessionId: string): Promise<SessionResponse> {
   const response = await fetch(`${API_BASE}/api/sessions/${sessionId}`);
 
+  if (response.status === 404) throw new SessionNotFoundError();
   if (!response.ok) {
     const error = await response.json();
     throw new Error(error.detail || "Fehler beim Laden der Sitzung");

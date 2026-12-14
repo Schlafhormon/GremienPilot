@@ -19,6 +19,7 @@ import {
   pollSummaryJob,
   acceptExistingSummary,
   saveSession,
+  SessionNotFoundError,
   exportProtocol,
   startPipeline,
 } from './api';
@@ -27,6 +28,7 @@ import { agendaSource } from './agendaProposals';
 
 vi.mock('./api', async (importOriginal) => ({
   SessionConflictError: (await importOriginal<typeof import('./api')>()).SessionConflictError,
+  SessionNotFoundError: (await importOriginal<typeof import('./api')>()).SessionNotFoundError,
   checkBackendHealth: vi.fn(),
   getServerCapabilities: vi.fn(async () => ({ gemma_prose: true, gemma_system_prompt: null,
     max_upload_bytes: 4096, max_request_bytes: 16384 })),
@@ -332,6 +334,7 @@ describe('App pipeline flow', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     window.history.replaceState(null, '', '/');
     vi.mocked(checkBackendHealth).mockResolvedValue(true);
     vi.mocked(listSessions).mockResolvedValue({
@@ -632,6 +635,54 @@ describe('App pipeline flow', () => {
       revision: 4, summaries: refreshed.summaries, summary_reviews: refreshed.summary_reviews,
     })));
     expect(startSummaryJob).toHaveBeenCalledWith('session-1', expect.objectContaining({ topIds: ['top-1'] }));
+  });
+
+  it.each(['navigation', 'popstate', 'conflict'])('retains a concurrent local edit during an active summary job (%s)', async action => {
+    const user = userEvent.setup();
+    const original = pipelineResult({ revision: 1, tops: ['Haushalt', 'Schulbau'], top_ids: ['top-1', 'top-2'],
+      summaries: { 0: 'Alt Haushalt', 1: 'Alt Schulbau' },
+      latest_summary_job: { summary_job_id: 'batch', session_id: 'session-1', status: 'processing',
+        top_ids: ['top-1'], total_tops: 1, current_top: 1, progress: 5, current_top_id: 'top-1' },
+    }).session;
+    vi.mocked(pollSummaryJob).mockImplementation(() => new Promise(() => {}));
+    vi.mocked(loadSession).mockResolvedValue(original);
+    vi.mocked(saveSession).mockImplementation(async payload => ({ ...payload,
+      session_id: 'session-1', revision: (payload.revision ?? 0) + 1 }));
+    window.history.replaceState(null, '', '/sessions/session-1');
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
+    await user.click(screen.getByRole('button', { name: /Schulbau/ }));
+    await user.click(screen.getByTitle('Bearbeiten'));
+    fireEvent.change(screen.getByDisplayValue('Alt Schulbau'), { target: { value: 'Manueller Schulbau' } });
+    await user.click(screen.getByRole('button', { name: 'Speichern' }));
+    const navigate = (path: string) => act(() => {
+      window.history.pushState(null, '', path);
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    });
+    if (action === 'navigation') await user.click(screen.getByRole('button', { name: 'Verlauf' }));
+    else navigate('/sessions');
+    await screen.findByRole('heading', { name: 'Sitzungsverlauf' });
+    const remote = { ...original, revision: 3, latest_summary_job: null,
+      summaries: { 0: 'Neu Haushalt', 1: action === 'conflict' ? 'Remote Schulbau' : 'Alt Schulbau' } };
+    vi.mocked(loadSession).mockResolvedValue(remote);
+    navigate('/sessions/session-1');
+    await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
+    if (action !== 'conflict') expect(await screen.findByText('Neu Haushalt')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /Schulbau/ }));
+    expect(await screen.findByText('Manueller Schulbau')).toBeVisible();
+    if (action === 'conflict') {
+      expect(screen.getByText(/gleichzeitig geändert/)).toBeVisible();
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+      expect(saveSession).not.toHaveBeenCalled();
+      await user.click(screen.getByRole('button', { name: 'Aktuellen Stand laden' }));
+      await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
+      await user.click(screen.getByRole('button', { name: /Schulbau/ }));
+      expect(await screen.findByText('Remote Schulbau')).toBeVisible();
+    } else {
+      await waitFor(() => expect(saveSession).toHaveBeenCalledWith(expect.objectContaining({
+        revision: 3, summaries: { 0: 'Neu Haushalt', 1: 'Manueller Schulbau' },
+      })));
+    }
   });
 
   it('refreshes partial results while retaining local text, unselected TOPs and export metadata', async () => {
@@ -967,6 +1018,46 @@ describe('App pipeline flow', () => {
       expect(loadSession).toHaveBeenCalledWith('session-1');
     });
     expect(await screen.findByRole('heading', { name: 'Transkript prüfen' })).toBeInTheDocument();
+  });
+
+  it.each(['missing', 'missing-pipeline', 'offline'])('handles a stale browser draft after restart (%s)', async kind => {
+    const saved = pipelineResult().session;
+    localStorage.setItem('active-session-id', saved.session_id);
+    localStorage.setItem('active-session-draft', JSON.stringify(saved));
+    if (kind === 'missing-pipeline') {
+      localStorage.setItem('active-pipeline-id', 'missing-job');
+      vi.mocked(getPipelineStatus).mockRejectedValueOnce({ status: 404 });
+    }
+    vi.mocked(loadSession).mockRejectedValueOnce(kind !== 'offline' ? new SessionNotFoundError() : new TypeError('offline'));
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Letzte Sitzung fortsetzen' }));
+    if (kind !== 'offline') {
+      expect(await screen.findByText(/wurde gelöscht/)).toBeVisible();
+      expect(localStorage.getItem('active-session-id')).toBeNull();
+      expect(localStorage.getItem('active-session-draft')).toBeNull();
+      expect(screen.queryByRole('heading', { name: 'Transkript prüfen' })).toBeNull();
+    } else {
+      expect(await screen.findByRole('heading', { name: 'Transkript prüfen' })).toBeVisible();
+      expect(localStorage.getItem('active-session-draft')).not.toBeNull();
+    }
+  });
+
+  it('stops edits in a second tab on deletion and rescues text only on explicit request', async () => {
+    window.history.replaceState(null, '', '/sessions/session-1');
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Transkript prüfen' });
+    await userEvent.click(screen.getByText('Der Haushalt wird beraten.'));
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'gremienpilot-deleted', newValue: 'session-1' })); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(saveSession).not.toHaveBeenCalled();
+    expect(localStorage.getItem('active-session-draft')).toBeNull();
+    vi.mocked(saveSession).mockResolvedValueOnce(pipelineResult({ session_id: 'saved-copy', job_id: null }).session);
+    await userEvent.click(screen.getByRole('button', { name: 'Als neue Sitzung sichern' }));
+    expect(saveSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      session_id: null, revision: null, job_id: null, pdf_source_job_id: null,
+      summaries: pipelineResult().session.summaries,
+    }));
+    expect(window.location.pathname).toBe('/sessions/saved-copy');
   });
   it('restores a large session by ID when the local draft exceeds the browser quota', async () => {
     window.history.replaceState(null, '', '/sessions/session-1');

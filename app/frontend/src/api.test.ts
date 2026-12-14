@@ -32,6 +32,16 @@ import {
 } from './api';
 
 describe('api session client', () => {
+  it('distinguishes deleted sessions from transient failures', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json({ detail: 'fehlt' }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ detail: { actual_revision: 0 } }, { status: 409 }))
+      .mockRejectedValueOnce(new TypeError('offline')));
+    await expect(loadSession('old')).rejects.toMatchObject({ name: 'SessionNotFoundError' });
+    await expect(saveSession({ session_id: 'old', revision: 1, tops: [], assignments: [], summaries: {},
+      speaker_names: {}, skipped_assignment: true })).rejects.toMatchObject({ name: 'SessionNotFoundError' });
+    await expect(loadSession('old')).rejects.toThrow(TypeError);
+  });
   it('opens a retained pipeline result as a separate session', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ session_id: 'copy' }) });
     vi.stubGlobal('fetch', fetchMock);

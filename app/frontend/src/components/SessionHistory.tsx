@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { deleteSession, listSessions } from '../api';
+import { forgetSession } from '../sessionDrafts';
 import type { SessionHistoryItem, SessionHistoryStatus } from '../types';
 
 interface SessionHistoryProps {
@@ -113,6 +114,7 @@ export default function SessionHistory({ onOpen, onNewSession }: SessionHistoryP
     setDeletingId(session.session_id);
     try {
       await deleteSession(session.session_id);
+      forgetSession(session.session_id, true);
       setItems((current) => current.filter((item) => item.session_id !== session.session_id));
       setTotal((current) => Math.max(0, current - 1));
     } catch (deleteErr) {

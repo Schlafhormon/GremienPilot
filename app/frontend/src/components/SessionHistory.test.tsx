@@ -11,6 +11,8 @@ vi.mock('../api', () => ({
 
 describe('SessionHistory', () => {
   beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
     vi.clearAllMocks();
     vi.mocked(listSessions).mockResolvedValue({
       items: [
@@ -66,6 +68,12 @@ describe('SessionHistory', () => {
   });
 
   it('deletes a session after confirmation and removes it from the list', async () => {
+    localStorage.setItem('active-session-id', 'session-1');
+    localStorage.setItem('active-pipeline-id', 'p1');
+    localStorage.setItem('active-session-draft', JSON.stringify({ session_id: 'session-1', pipeline_id: 'p1' }));
+    sessionStorage.setItem('gremienpilot-pending:session-1', '{}');
+    sessionStorage.setItem('gremienpilot-pending:session-2', 'other');
+    localStorage.setItem('llm-settings', 'keep');
     const user = userEvent.setup();
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     vi.mocked(deleteSession).mockResolvedValue(undefined);
@@ -77,6 +85,12 @@ describe('SessionHistory', () => {
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Haushaltsausschuss'));
     expect(deleteSession).toHaveBeenCalledExactlyOnceWith('session-1');
     await waitFor(() => expect(screen.queryByText('Haushaltsausschuss')).not.toBeInTheDocument());
+    expect(localStorage.getItem('active-session-id')).toBeNull();
+    expect(localStorage.getItem('active-session-draft')).toBeNull();
+    expect(localStorage.getItem('active-pipeline-id')).toBeNull();
+    expect(sessionStorage.getItem('gremienpilot-pending:session-1')).toBeNull();
+    expect(sessionStorage.getItem('gremienpilot-pending:session-2')).toBe('other');
+    expect(localStorage.getItem('llm-settings')).toBe('keep');
     confirm.mockRestore();
   });
 

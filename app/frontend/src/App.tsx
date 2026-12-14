@@ -2,6 +2,8 @@ import TopOrderOption from './components/TopOrderOption';
 import ProcessingModeSwitch from './components/ProcessingModeSwitch';
 import type { ProcessingMode } from './types';
 import { mergeSummarySession } from './summarySync';
+import { ACTIVE_PIPELINE_KEY, ACTIVE_SESSION_KEY, DELETED_SESSION_KEY, SESSION_DRAFT_KEY,
+  clearPending, forgetSession, keepPending, pendingEdit } from './sessionDrafts';
 import { readProcessingPreferences, rememberProcessingPreferences } from './processingPreferences';
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import Layout from "./components/Layout";
@@ -39,6 +41,7 @@ import {
   saveSession,
   loadSession,
   SessionConflictError,
+  SessionNotFoundError,
 } from "./api";
 import type {
   PdfAgendaExtractionResult,
@@ -62,9 +65,6 @@ import { agendaSource, proposalsAreValid } from "./agendaProposals";
 
 // LocalStorage key for LLM settings
 const LLM_SETTINGS_KEY = "llm-settings";
-const ACTIVE_SESSION_KEY = "active-session-id";
-const ACTIVE_PIPELINE_KEY = "active-pipeline-id";
-const SESSION_DRAFT_KEY = "active-session-draft";
 const SPEAKER_MEMORY_OPT_IN_KEY = "speaker-memory-opt-in";
 
 // Initial editable TOP fields before a session is processed
@@ -386,6 +386,36 @@ export default function App() {
   const activeSessionIdRef = useRef<string | null>(null);
   const saveChainRef = useRef(Promise.resolve(true));
   const saveConflictRef = useRef(false);
+  const unsavedInMemory = useRef(false);
+  const pauseOnConflict = useCallback((field: string) => {
+    saveConflictRef.current = true;
+    setSessionConflict(`${field} wurde gleichzeitig geändert. Automatisches Speichern pausiert. Sichern Sie Ihre Änderungen vor dem Neuladen.`);
+  }, []);
+  const [copying, setCopying] = useState(false);
+  const handleMissingSession = useCallback((id: string) => {
+    forgetSession(id);
+    setRestoreCandidate(current => current?.sessionId === id ? null : current);
+    const message = new SessionNotFoundError().message;
+    if (activeSessionIdRef.current === id) {
+      saveConflictRef.current = true;
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+      pendingSaveRef.current = null;
+      setSessionConflict(message);
+    } else {
+      setSessionMessage(message);
+    }
+  }, []);
+  useEffect(() => {
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== DELETED_SESSION_KEY || !event.newValue) return;
+      clearPending(event.newValue);
+      if (event.newValue === activeSessionIdRef.current || event.newValue === restoreCandidate?.sessionId) {
+        handleMissingSession(event.newValue);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [handleMissingSession, restoreCandidate?.sessionId]);
 
   const effectiveSummaryStates = useMemo(() => {
     const noTopMode = tops.filter((top) => top.trim()).length === 0;
@@ -498,10 +528,26 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const handlePopState = () => setRoute(readRoute());
+    const handlePopState = () => {
+      if (unsavedInMemory.current && !window.confirm('Lokale Sicherung nicht möglich. Sitzung trotzdem verlassen?')) {
+        window.history.pushState(null, '', route.sessionId ? `/sessions/${encodeURIComponent(route.sessionId)}` : '/');
+        return;
+      }
+      pendingSaveRef.current?.();
+      setRoute(readRoute());
+    };
+    const warn = (event: BeforeUnloadEvent) => {
+      if (!unsavedInMemory.current) return;
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
     window.addEventListener("popstate", handlePopState);
-    return () => window.removeEventListener("popstate", handlePopState);
-  }, []);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [route.sessionId]);
 
   const buildSessionPayload = useCallback(
     (overrides: Partial<SessionSavePayload> = {}): SessionSavePayload => ({
@@ -649,11 +695,27 @@ export default function App() {
     setIsCancellingPipeline(false);
   }, []);
 
-  const openSavedSession = useCallback((session: SessionResponse) => {
+  const openSavedSession = useCallback((session: SessionResponse, discardEdits = false) => {
     saveChainRef.current = saveChainRef.current.then(() => true);
-    loadedSessionBaselineRef.current = session.session_id;
-    applySession(session);
-  }, [applySession]);
+    unsavedInMemory.current = false;
+    if (discardEdits) clearPending(session.session_id);
+    const pending = discardEdits ? null : pendingEdit(session.session_id);
+    if (!pending) {
+      loadedSessionBaselineRef.current = session.session_id;
+      applySession(session);
+      return;
+    }
+    const conflicts: string[] = [];
+    const merged = mergeSummarySession(pending.draft, pending.baseline, session, field => conflicts.push(field));
+    loadedSessionBaselineRef.current = null;
+    lastSavedPayloadRef.current = null;
+    applySession({ ...session, ...(conflicts.length ? pending.draft : merged) });
+    if (conflicts.length) {
+      pauseOnConflict(conflicts[0]!);
+    } else {
+      summaryBaselineRef.current = session;
+    }
+  }, [applySession, pauseOnConflict]);
 
   const applyPipelineResult = useCallback((result: PipelineResultResponse) => {
     if (result.pipeline.retained_result_available) {
@@ -766,6 +828,7 @@ export default function App() {
     setSessionMessage(null);
     setRestoreCandidate(null);
     lastSavedPayloadRef.current = null;
+    unsavedInMemory.current = false;
     saveChainRef.current = saveChainRef.current.then(() => true);
     try {
       localStorage.removeItem(ACTIVE_SESSION_KEY);
@@ -834,8 +897,7 @@ export default function App() {
       isRestoringSession ||
       isLoadingRouteSession ||
       isProcessing ||
-      isGeneratingSummary ||
-      (summaryJob && ['pending', 'processing', 'cancelling'].includes(summaryJob.status)) ||
+      (route.sessionId && route.sessionId !== sessionId) ||
       saveConflictRef.current
     ) {
       return;
@@ -871,16 +933,22 @@ export default function App() {
       session_id: sessionId,
     });
     if (serializedPayload === lastSavedPayloadRef.current) {
+      clearPending(sessionId);
+      unsavedInMemory.current = false;
       return;
     }
 
+    unsavedInMemory.current = !keepPending(sessionId, { draft: payload, baseline: summaryBaselineRef.current });
+    if (isGeneratingSummary || (summaryJob && ['pending', 'processing', 'cancelling'].includes(summaryJob.status))) return;
+
     const queueSave = () => {
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       pendingSaveRef.current = null;
       saveTimerRef.current = null;
       const targetSessionId = sessionId;
       saveChainRef.current = saveChainRef.current
         .then(async () => {
-          if (saveConflictRef.current) return false;
+          if (saveConflictRef.current || activeSessionIdRef.current !== targetSessionId) return false;
           const savedSession = await saveSession({
             ...payload,
             session_id: targetSessionId,
@@ -896,6 +964,8 @@ export default function App() {
           // A delayed save must not put old positional summaries back after
           // TOP insertion/deletion, speaker renaming or further manual edits.
           if (currentPayloadRef.current === serializedPayload) {
+            clearPending(targetSessionId);
+            unsavedInMemory.current = false;
             setSummaries(normalizeSummaries(savedSession.summaries));
             setSummaryReviews(normalizeSummaryReviews(savedSession.summary_reviews));
             setSummaryStates(normalizeSummaryStates(savedSession.summary_states));
@@ -908,6 +978,10 @@ export default function App() {
         })
         .catch((error) => {
           if (activeSessionIdRef.current !== targetSessionId) return true;
+          if (error instanceof SessionNotFoundError) {
+            handleMissingSession(targetSessionId);
+            return false;
+          }
           const message =
             error instanceof Error ? error.message : "Sitzung konnte nicht gespeichert werden";
           if (error instanceof SessionConflictError) {
@@ -931,12 +1005,14 @@ export default function App() {
   }, [
     audioUrl,
     buildSessionPayload,
+    handleMissingSession,
     isRestoringSession,
     isLoadingRouteSession,
     isProcessing,
     isGeneratingSummary,
     summaryJob,
     pipelineId,
+    route.sessionId,
     route.view,
     sessionId,
     sessionRevision,
@@ -1020,6 +1096,10 @@ export default function App() {
       })
       .catch((error) => {
         if (cancelled) return;
+        if (error instanceof SessionNotFoundError && route.sessionId) {
+          handleMissingSession(route.sessionId);
+          return;
+        }
         const message =
           error instanceof Error ? error.message : "Sitzung konnte nicht geladen werden";
         setSessionMessage(message);
@@ -1031,7 +1111,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [openSavedSession, pollPipelineToResult, route.sessionId, route.view]);
+  }, [handleMissingSession, openSavedSession, pollPipelineToResult, route.sessionId, route.view]);
 
   const activeSummaryJobId =
     summaryJob && ['pending', 'processing', 'cancelling'].includes(summaryJob.status)
@@ -1040,7 +1120,7 @@ export default function App() {
 
   const [summaryPollAttempt, setSummaryPollAttempt] = useState(0);
   useEffect(() => {
-    if (!activeSummaryJobId || !sessionId) return;
+    if (!activeSummaryJobId || !sessionId || route.view !== 'editor' || route.sessionId !== sessionId) return;
     let cancelled = false;
     let retryTimer: number | undefined;
     const controller = new AbortController();
@@ -1048,7 +1128,9 @@ export default function App() {
     const refresh = async () => {
       const refreshed = await loadSession(sessionId);
       if (cancelled || activeSessionIdRef.current !== sessionId) return;
-      const merged = mergeSummarySession(latestPayloadRef.current, summaryBaselineRef.current, refreshed);
+      if (saveConflictRef.current) return;
+      const merged = mergeSummarySession(latestPayloadRef.current, summaryBaselineRef.current, refreshed, pauseOnConflict);
+      if (saveConflictRef.current) return;
       summaryBaselineRef.current = refreshed;
       latestPayloadRef.current = merged;
       sessionRevisionRef.current = refreshed.revision ?? sessionRevisionRef.current;
@@ -1087,6 +1169,10 @@ export default function App() {
       })
       .catch((error) => {
         if (cancelled) return;
+        if (error instanceof SessionNotFoundError) {
+          handleMissingSession(sessionId);
+          return;
+        }
         setSessionMessage(error instanceof Error ? error.message : 'Zusammenfassungsjob konnte nicht aktualisiert werden');
         retryTimer = window.setTimeout(() => setSummaryPollAttempt(value => value + 1), 3000);
       });
@@ -1095,7 +1181,7 @@ export default function App() {
       controller.abort();
       window.clearTimeout(retryTimer);
     };
-  }, [activeSummaryJobId, sessionId, summaryPollAttempt]);
+  }, [activeSummaryJobId, sessionId, summaryPollAttempt, route.view, route.sessionId, pauseOnConflict, handleMissingSession]);
 
   const handleRestoreSession = async () => {
     if (!restoreCandidate) return;
@@ -1105,7 +1191,22 @@ export default function App() {
 
     try {
       if (restoreCandidate.pipelineId) {
-        const status = await getPipelineStatus(restoreCandidate.pipelineId);
+        const status = await getPipelineStatus(restoreCandidate.pipelineId).catch(async error => {
+          if (error?.status !== 404) throw error;
+          if (localStorage.getItem(ACTIVE_PIPELINE_KEY) === restoreCandidate.pipelineId) {
+            localStorage.removeItem(ACTIVE_PIPELINE_KEY);
+          }
+          setRestoreCandidate(null);
+          if (restoreCandidate.sessionId) {
+            const restored = await loadSession(restoreCandidate.sessionId);
+            openSavedSession(restored);
+            navigate(`/sessions/${encodeURIComponent(restored.session_id)}`, true);
+          } else {
+            setSessionMessage('Die Verarbeitung ist nicht mehr verfügbar.');
+          }
+          return null;
+        });
+        if (!status) return;
         setRestoreCandidate(null);
         if (status.status === "completed") {
           await pollPipelineToResult(status.pipeline_id, status);
@@ -1127,6 +1228,10 @@ export default function App() {
               setPipelineId(null);
               setSessionMessage(`${inactiveMessage}. Gespeicherte Sitzung wurde geladen.`);
             } catch (loadError) {
+              if (loadError instanceof SessionNotFoundError) {
+                handleMissingSession(fallbackSessionId);
+                return;
+              }
               if (restoreCandidate.draft) {
                 applySession({ ...restoreCandidate.draft, pipeline_id: null });
                 setPipelineId(null);
@@ -1165,7 +1270,9 @@ export default function App() {
       }
       setRestoreCandidate(null);
     } catch (error) {
-      if (restoreCandidate.draft) {
+      if (error instanceof SessionNotFoundError && restoreCandidate.sessionId) {
+        handleMissingSession(restoreCandidate.sessionId);
+      } else if (restoreCandidate.draft) {
         applySession(restoreCandidate.draft);
         setRestoreCandidate(null);
         setSessionMessage("Backend-Sitzung nicht verfügbar. Lokaler Draft wurde geladen.");
@@ -1181,7 +1288,7 @@ export default function App() {
 
   // Start end-to-end pipeline via backend API
   const startPipeline = async () => {
-    if (!audioFile) return;
+    if (!audioFile || saveConflictRef.current) return;
 
     const request = ++pipelineRequestRef.current;
     setIsProcessing(true);
@@ -1252,7 +1359,8 @@ export default function App() {
       pendingSaveRef.current();
     }
     const saved = await saveChainRef.current;
-    return saved || window.confirm('Die letzten Änderungen konnten nicht gespeichert werden. Sitzung trotzdem verlassen?');
+    return (saved && !unsavedInMemory.current && !saveConflictRef.current) ||
+      window.confirm('Die letzten Änderungen konnten nicht gespeichert werden. Sitzung trotzdem verlassen?');
   };
 
   const handleShowHistory = async () => {
@@ -1289,14 +1397,38 @@ export default function App() {
     setIsLoadingRouteSession(true);
     try {
       const restored = await loadSession(targetSessionId);
-      openSavedSession(restored);
+      openSavedSession(restored, true);
       setSessionMessage(null);
     } catch (error) {
+      if (error instanceof SessionNotFoundError) {
+        handleMissingSession(targetSessionId);
+        return;
+      }
       setSessionMessage(
         error instanceof Error ? error.message : "Sitzung konnte nicht geladen werden"
       );
     } finally {
       setIsLoadingRouteSession(false);
+    }
+  };
+
+  const rescueCopy = async () => {
+    if (!sessionId || copying) return;
+    setCopying(true);
+    try {
+      const copy = await saveSession({
+        ...buildSessionPayload(), session_id: null, revision: null, job_id: null,
+        pdf_source_job_id: null, agenda_proposals: null, summary_states: {},
+      });
+      if (activeSessionIdRef.current !== sessionId) return;
+      clearPending(sessionId);
+      openSavedSession(copy);
+      setSessionMessage(null);
+      navigate(`/sessions/${encodeURIComponent(copy.session_id)}`, true);
+    } catch (error) {
+      setSessionConflict(error instanceof Error ? error.message : 'Kopie konnte nicht angelegt werden.');
+    } finally {
+      setCopying(false);
     }
   };
 
@@ -1341,7 +1473,7 @@ export default function App() {
   };
 
   const handleRegenerateSummaries = async (topIndexes: number[]) => {
-    if (!sessionId || activeSummaryJobId || isGeneratingSummary || !topIndexes.length) return;
+    if (!sessionId || activeSummaryJobId || isGeneratingSummary || !topIndexes.length || saveConflictRef.current) return;
     setIsGeneratingSummary(true);
     try {
       const style = await generationStyle();
@@ -1386,7 +1518,7 @@ export default function App() {
   };
 
   const handleAcceptSummary = async (topIndex: number) => {
-    if (!sessionId) return;
+    if (!sessionId || saveConflictRef.current) return;
     setIsGeneratingSummary(true);
     try {
       if (saveTimerRef.current !== null) {
@@ -1713,6 +1845,11 @@ export default function App() {
       {sessionConflict && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-yellow-300 bg-yellow-50 p-4 text-sm text-yellow-900">
           <span>{sessionConflict}</span>
+          <button type="button" disabled={copying} onClick={() => void rescueCopy()}
+            title="Kopie der Texte ohne Audio und PDF" className="rounded border border-yellow-900 px-3 py-2 font-medium">
+            Als neue Sitzung sichern
+          </button>
+          <span>Die Kopie enthält die Texte ohne Audio und PDF.</span>
           <button
             type="button"
             onClick={() => void handleReloadCurrentSession()}

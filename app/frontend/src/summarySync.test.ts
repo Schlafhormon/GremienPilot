@@ -11,6 +11,41 @@ const baseline: SessionSavePayload = {
 };
 
 describe('summary job result merge', () => {
+  it('merges names, line edits, agenda titles and assignments by identity across multiple polls', () => {
+    const first = { line_id: 'r1', speaker: 'S1', text: 'erste Zeile', start: 0, end: 5 };
+    const last = { line_id: 'r2', speaker: 'S2', text: 'zweite Zeile', start: 5, end: 9 };
+    const before = { ...baseline, speaker_names: { S1: 'A', S2: 'B' },
+      transcript: [first, last], assignments: [0, 1] };
+    const local = { ...before, speaker_names: { S1: 'Lokal', S2: 'B' }, tops: ['A', 'B', 'C lokal'],
+      transcript: [{ ...first, text: 'Lokal' }, last], assignments: [2, 1] };
+    const remote = { ...before, revision: 2, speaker_names: { S1: 'A', S2: 'Remote' },
+      transcript: [first, { ...last, text: 'Remote' }], assignments: [1, null], top_ids: ['b', 'a', 'c'],
+      tops: ['B remote', 'A', 'C'], summaries: { 0: 'Alt B', 1: 'Alt A', 2: 'Alt C' } };
+    const conflicts: string[] = [];
+    const r2 = mergeSummarySession(local, before, remote, field => conflicts.push(field));
+    const merged = mergeSummarySession(r2, remote, { ...remote, revision: 3,
+      summaries: { ...remote.summaries, 0: 'Job' } }, field => conflicts.push(field));
+    expect(merged.speaker_names).toEqual({ S1: 'Lokal', S2: 'Remote' });
+    expect(merged.transcript?.map(line => line.text)).toEqual(['Lokal', 'Remote']);
+    expect(merged.tops).toEqual(['B remote', 'A', 'C lokal']);
+    expect(merged.assignments).toEqual([2, null]);
+    expect(merged.summaries[0]).toBe('Job');
+    expect(conflicts).toEqual([]);
+  });
+
+  it('reports concurrent edits to the same TOP, including deletion', () => {
+    const local = { ...baseline, summaries: { ...baseline.summaries, 1: 'Eigene Fassung' } };
+    const alternatives: SessionSavePayload[] = [
+      { ...baseline, summaries: { ...baseline.summaries, 1: 'Fremder Text' } },
+      { ...baseline, top_ids: ['a', 'c'], tops: ['A', 'C'], summaries: { 0: 'Alt A', 1: 'Alt C' } },
+    ];
+    for (const remote of alternatives) {
+      const conflicts: string[] = [];
+      mergeSummarySession(local, baseline, remote, field => conflicts.push(field));
+      expect(conflicts.length).toBeGreaterThan(0);
+    }
+  });
+
   it('keeps local style edits when an older job result arrives', () => {
     const before = { ...baseline, summary_style: 'gemma4-custom' as const, custom_summary_prompt: 'Auftragsstil' };
     const local = { ...before, summary_style: 'gemma4-lora' as const, custom_summary_prompt: 'Neuer Stil' };

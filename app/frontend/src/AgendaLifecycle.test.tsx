@@ -62,6 +62,7 @@ async function reopen(view: ReturnType<typeof render>) {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
   window.history.replaceState(null, '', '/sessions/session-1');
   const tops = ['Haushalt', 'Schulbau'];
   const top_ids = ['top-a', 'top-b'];
