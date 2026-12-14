@@ -11,8 +11,9 @@
 4. "Automatisch verarbeiten" starten.
 5. In **Prüfen** die Sprechernamen und die Zuordnung der Wortbeiträge kontrollieren.
    Hinweise auf unsichere Stellen lassen sich unter **Prüfhinweise** aufklappen.
-6. Zusammenfassungen je TOP prüfen. Änderungen an Sprechernamen und TOP-Titeln
-   werden ohne LLM übernommen. Inhaltlich betroffene TOPs können bestätigt,
+6. Zusammenfassungen je TOP prüfen. Nach dem Umbenennen bleiben Zitate und Zahlen
+   im Text erhalten. Prüfen Sie bisherige Namen und Titel im Freitext selbst.
+   Inhaltlich betroffene TOPs können bestätigt,
    manuell bearbeitet oder selektiv neu generiert werden.
 7. Protokoll mit Sitzungsmetadaten als DOCX, PDF oder TXT exportieren.
 
@@ -21,6 +22,18 @@ mit stabilen Zeilen- und TOP-Identitäten verarbeitet, auch über öffentliche u
 nichtöffentliche Abschnitte hinweg. Erst danach entstehen die TOP-Zusammenfassungen.
 Begrenzte Reparaturen und ein Cache vermeiden unnötige Neuberechnungen;
 fachliche Unsicherheiten und technische Ausfälle bleiben zur Prüfung sichtbar.
+
+Wenn Sie eine andere Einladung wählen, bleiben eigene Einträge und bewusst
+geleerte Felder erhalten. Unveränderte Übernahmen aus der ersten PDF entfallen.
+Ein Doppelklick auf eine Zeile springt bei vorhandenem Audio zur Aufnahme.
+Ein einfacher Klick ordnet die Zeile nach einer kurzen Wartezeit zu.
+
+Nach **Ohne TOPs fortfahren** zeigt die erste TOP-Anlage die Gesamtfassung an.
+Kopieren Sie den Text bei Bedarf vor **Gesamtfassung ablösen**. Erst nach
+Bestätigung ersetzen die einzelnen TOPs das Gesamtprotokoll. Prüfen Sie dabei
+auch die Zuordnung gemeinsam beratener Beiträge. Nach einem technischen
+Fehlschlag kann ein Teilentwurf neben der vorherigen Fassung stehen.
+Bei manueller Übernahme gelten frühere Belege für den geänderten Text nicht mehr.
 
 ## Fast und Slow pro Sitzung
 
@@ -59,6 +72,12 @@ von allen Besuchern der Anwendung bearbeitet und exportiert werden. Wenn zwei
 Browser dieselbe Sitzung gleichzeitig bearbeiten, verhindert eine
 Revisionsprüfung, dass ein neuerer Stand unbemerkt überschrieben wird.
 
+Bei parallelen Änderungen führt die Anwendung getrennte Korrekturen zusammen.
+Konkurrierende Fassungen desselben Felds erfordern eine Entscheidung. Ein lokaler
+Entwurf kann beim Verlassen der Sitzung im Browser bleiben. Wurde die Sitzung
+inzwischen gelöscht, können Sie eine noch offene Fassung als eigene Kopie
+retten. Ein Wechsel zum Verlauf bricht laufende Aufträge nicht ab.
+
 Die Anwendung selbst enthält keine Benutzer- oder Rechteverwaltung. Der Zugriff
 auf Verlauf, Transkripte, Audio und Bearbeitungsfunktionen muss daher auf
 Infrastrukturebene auf den vorgesehenen internen Personenkreis beschränkt werden.
@@ -70,26 +89,33 @@ Kompatibilität und unterstützten Verweisen: [TOP-Nummerierung](top-nummerierun
 
 ## Datenschutz und Sprecherprofile
 
-Die Anwendung verarbeitet Audio, Transkripte, TOPs, Zusammenfassungen und
-Sprecherinformationen lokal in der Docker-Umgebung. Persistente Daten liegen in:
+Bei lokalem Betrieb bleiben Aufnahmen und Modellverarbeitung auf dem
+eingerichteten System. Ein extern konfigurierter Modellserver erhält die
+für seine Verarbeitung erforderlichen Inhalte. Schützen Sie auch die
+Browserentwürfe und [Sicherungen](installation.md#sicherung-und-wiederherstellung).
 
-- `./data/sessions.sqlite3` für Sitzungen, Jobs, TOPs, Zuordnungen, Sprecherprofile und Export-Metadaten
-- `./uploads` für gespeicherte Audiodateien zur Wiedergabe und Sitzungswiederherstellung
+In Compose gelten folgende Speicherorte
+
+- Volume `backend_state` mit `/app/state/sessions.sqlite3` für Sitzungen, Jobs, TOPs, Zuordnungen, Sprecherprofile und Export-Metadaten
+- `./uploads` für Audio und PDF, im Backend unter `/app/uploads`
 - `data/gemma4/` für lokale Gemma-Gewichte und Adapter
 - Docker-Volumes `backend_hf_cache` und `backend_torch_cache` für lokal geladene WhisperX-, HuggingFace- und Torch-Modelle
 
-Das dauerhafte Merken von Sprechern ist standardmäßig ausgeschaltet. Ohne Opt-in
-werden keine globalen Sprecherprofile vorgeschlagen oder automatisch dauerhaft
-gespeichert. Lokale Sprecher können weiterhin nur für die aktuelle Sitzung
-benannt werden.
+Das dauerhafte Merken ist standardmäßig ausgeschaltet. Beim Upload entstehen
+dann keine lokalen Stimmvektoren. Sie können Namen nur für die Sitzung eintragen.
+Bei **Sprecher dauerhaft merken** kann das Backend lokale Stimmvektoren zum
+Auftrag speichern und mit Profilen vergleichen. Prüfen Sie Vorschläge vor der
+Übernahme. Eine Ablehnung gilt für diese Kombination aus Sitzung, Sprecher und
+Profil.
 
-Dauerhafte Sprecherprofile und globale Embeddings entstehen erst nach einer
-ausdrücklichen Aktion, zum Beispiel:
-
-- "Sprecher dauerhaft merken" aktivieren
-- "Vorschlag übernehmen"
-- "Neues Profil merken"
-- "Bestehendem Profil zuordnen"
+Mit **Vorschlag übernehmen**, **Neues Profil merken** oder **Bestehendem Profil
+zuordnen** erlauben Sie die dauerhafte Verknüpfung der ausgewählten Stimme.
+Bei manueller Zuordnung kann das Backend dafür aus der Aufnahme nachträglich
+nur diese Stimme auswerten. Andere Stimmen werden dadurch nicht freigegeben.
+Bei geteilten Aufnahmen bleiben lokale Vektoren bis zum Löschen des letzten
+Sitzungsverweises am Auftrag. Bereits gespeicherte lokale Vektoren werden
+beim Update nicht pauschal gelöscht. Dauerhafte Profilreferenzen lassen sich
+unabhängig von der Sitzung entfernen.
 
 In der Sprecherprüfung können Profile umbenannt, archiviert und gespeicherte
 Embeddings gelöscht werden. Archivierte Profile werden standardmäßig nicht mehr

@@ -30,7 +30,7 @@ Neue Starts: `POST /api/extract-tops/jobs` (Multipart wie bisher), `POST /api/ag
 
 Heartbeat und Lease bestätigen nur Worker-Besitz. `last_delta_at` wird ausschließlich bei echter Text-/Reasoning-Ausgabe aktualisiert; leere Stream-Ereignisse zählen nicht. `LLM_LOAD_TIMEOUT_SECONDS` begrenzt das Warten auf die erste Ausgabe (Provider geben Laden und Prompt-Auswertung nicht durchgehend getrennt an). Danach begrenzt `LLM_READ_TIMEOUT_SECONDS` die Ausgabepause. Es gibt keinen Nachtlauf-Deadline; `LLM_TOTAL_TIMEOUT_SECONDS=0` deaktiviert auch das optionale Gesamtlimit einer einzelnen Modellanfrage. Transportversuche (`LLM_MAX_RETRIES`) und Jobübernahmen (`MODEL_JOB_MAX_ATTEMPTS`) sind begrenzt. Bei unbekanntem Providerstillstand endet damit ein Versuch, statt unbegrenzt Heartbeats als Fortschritt auszugeben.
 
-Eingaben, Dokumenthashes, öffentliche Modellkonfiguration, Code-/Promptversionen, geprüfte Teilantworten und Veröffentlichungsmarken liegen in SQLite. API-Schlüssel werden nicht gespeichert. Erfolgreiche Schritte werden nach Neustart wiederverwendet. Eine unterbrochene, noch nicht geprüfte Generierung muss erneut beginnen; Token-genaues Fortsetzen unterstützt der Provider nicht. Geänderte Modell-/Promptversionen halten einen alten Job zur Prüfung an. Ollama-Digests werden je Job gebunden; externe Provider benötigen eine verlässliche `LLM_MODEL_REVISION`, da ein stiller Wechsel hinter einem Provider-Alias sonst nicht sicher erkennbar ist. Die Transkription wird als kompletter Schritt gespeichert; ein unterbrochener Transkriptionsschritt beginnt neu. Abbruch der Transkription erfolgt an deren vorhandenen Fortschrittsgrenzen, Abbruch von Modellstreams und Ressourcenwarten kooperativ innerhalb kurzer Prüfintervalle.
+Eingaben, Dokumenthashes, öffentliche Modellkonfiguration, Code-/Promptversionen, geprüfte Teilantworten und Veröffentlichungsmarken liegen in SQLite. API-Schlüssel werden nicht gespeichert. Erfolgreiche Schritte werden nach Neustart wiederverwendet. Für jede Zusammenfassung müssen TOP-Identität und Quellen einschließlich gemeinsamer Beratungen übereinstimmen. Fehlen Transkriptionsmodelle, bleiben Aufträge ohne fertiges Transkript in der Warteschlange und verbrauchen keinen Versuch. Eine unterbrochene, noch nicht geprüfte Generierung muss erneut beginnen; Token-genaues Fortsetzen unterstützt der Provider nicht. Geänderte Modell-/Promptversionen halten einen alten Job zur Prüfung an. Ollama-Digests werden je Job gebunden; externe Provider benötigen eine verlässliche `LLM_MODEL_REVISION`, da ein stiller Wechsel hinter einem Provider-Alias sonst nicht sicher erkennbar ist. Die Transkription wird als kompletter Schritt gespeichert; ein unterbrochener Transkriptionsschritt beginnt neu. Abbruch der Transkription erfolgt an deren vorhandenen Fortschrittsgrenzen, Abbruch von Modellstreams und Ressourcenwarten kooperativ innerhalb kurzer Prüfintervalle.
 
 Veröffentlichungen prüfen Lease und Abbruch in derselben SQLite-Transaktion wie die Sitzungsänderung. Pipeline-Ergebnisse werden gegen die Startrevision übernommen; selektive Zusammenfassungen prüfen TOP-Identität, Eingabe- und Bearbeitungsfingerabdruck. Konflikte erhalten manuelle Änderungen. Abgeschlossene Zusammenfassungen besitzen eine atomare Veröffentlichungsmarke, sodass auch ein Absturz unmittelbar nach dem Speichern keinen erfolgreichen TOP erneut generiert. Ältere Daten und Statuswerte bleiben lesbar; aktive alte Jobs werden beim Start in die neue Warteschlange aufgenommen.
 
@@ -46,5 +46,18 @@ Abbruch und abgelaufene Worker-Leases erlauben weiterhin keine Veröffentlichung
 Providerfehler liefern feste öffentliche Fehlermeldungen, beispielsweise für
 HTTP 404 (Modell oder Endpunkt fehlt), fehlende Zugriffsrechte oder Speichermangel.
 Private Providerantworten bleiben in den vorhandenen Diagnoseartefakten.
+
+## Dokumente und Wartung
+
+Stoppen Sie das Backend und [sichern Sie Datenbank und Uploads gemeinsam](installation.md#sicherung-und-wiederherstellung).
+Bei beiden Wiederaufnahmeverfahren und der Dokumentbereinigung geschieht die
+Vorprüfung ohne `--apply` auf einer temporären SQLite-Kopie. Mit `--apply`
+entsteht zusätzlich vor jeder Schemamigration eine Datenbanksicherung im
+Unterverzeichnis `backups` neben der Datenbank. Diese Kopie enthält keine Dateien.
+
+Eine Konfliktkopie oder abgezweigte Sitzung kann dieselbe Aufnahme und
+PDF-Quelle weiterverwenden. Beim Löschen einer Sitzung bleibt die Aufnahme
+bis zur letzten Referenz bestehen. Die zeitgesteuerte Dokumentauswahl erfasst
+nur identifizierte PDFs. Audio und unbekannte Dateitypen bleiben erhalten.
 
 PDFs werden nicht beim Jobende gelöscht. `MODEL_DOCUMENT_RETENTION_DAYS=0` bewahrt sie unbegrenzt auf. Bei einem positiven Wert sind nur abgeschlossene oder abgebrochene Jobs nach Ablauf bereinigbar; aktive, gestörte, fehlgeschlagene und prüfbedürftige Jobs bleiben gesperrt. Aus dem Backend-Verzeichnis zeigt `python -m durable_jobs --cleanup-documents` die Kandidaten, erst `--apply` löscht diese Dateien und speichert den Löschzeitpunkt mit dem Dokumenthash. Jobdaten, geprüfte Ergebnisse und die Nachweisdaten bleiben erhalten. Es erfolgt keine automatische Bereinigung beim Start oder im Worker.

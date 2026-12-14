@@ -41,7 +41,7 @@ Backend:
 
 ```bash
 cd app/backend
-uv run pytest
+uv run --extra test pytest
 ```
 
 Frontend:
@@ -56,6 +56,9 @@ npm run lint
 Ein isolierter LLM-Vergleich mit vorhandenem Transkript ist über
 [`scripts/verify_llm_snapshot.py`](../scripts/verify_llm_snapshot.py) möglich:
 Die Quelldatenbank wird nur gelesen, Ergebnisse und Cache liegen separat.
+
+Die [Buildanleitung](image-builds.md) beschreibt den gebundenen Testumfang der CI,
+die Paketlisten der Backend-Images und die Prüfung auf Versionsabweichungen.
 
 ## Lokale Docker-Images bauen
 
