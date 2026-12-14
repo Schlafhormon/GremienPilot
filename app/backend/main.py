@@ -3008,6 +3008,18 @@ def format_line_for_summary(
     return f"{display_name}: {line.get('text', '')}"
 
 
+def summary_binding(session, index):
+    """Bind reusable progress to stable identity, exact input and assignment evidence."""
+    indices = summary_line_indices(session, index)
+    ids = session["top_ids"]
+    usage = (((session.get("agenda_proposals") or {}).get("result") or {}).get("llm") or {})
+    relevant = [row for row in usage.get("line_results", []) if row.get("index") in indices]
+    return durable.hash_value(json.dumps([
+        ids[index], session["tops"][index],
+        [session["transcript"][i] for i in indices], relevant,
+    ], sort_keys=True, ensure_ascii=False))
+
+
 def summarize_pipeline_segments(
     pipeline_id: str,
     *,
@@ -3019,16 +3031,25 @@ def summarize_pipeline_segments(
     source_session: dict[str, Any] | None = None,
 ) -> tuple[dict[int, str], dict[int, Any]]:
     prior = _pipeline_refs(load_pipeline_job(pipeline_id)).get("summary_progress") or {}
-    summaries = {int(k): v for k, v in (prior.get("summaries") or {}).items()}
-    summary_reviews = {int(k): v for k, v in (prior.get("summary_reviews") or {}).items()}
+    summaries, summary_reviews, bindings = {}, {}, {}
     model = options.get("summary_model") or options.get("model")
     from summarize import get_llm_config
     from gemma_summary import VERSION as gemma_version
     config = get_llm_config(model).with_summary_style(options.get('summary_style'), options.get('custom_summary_prompt'))
     summary_contract = (gemma_version + ':' + config.for_protocol().public_snapshot()['config_id']
                         if config.is_gemma_prose else 'structured')
-    if summary_contract != 'structured' and prior.get('summary_contract') != summary_contract:
-        summaries, summary_reviews = {}, {}
+    if source_session and prior.get("summary_contract") == summary_contract:
+        old_indices = {value: int(key) for key, value in (prior.get("bindings") or {}).items()}
+        old_reviews = {int(key): value for key, value in prior.get("summary_reviews", {}).items()}
+        old_texts = {int(key): value for key, value in prior.get("summaries", {}).items()}
+        for index in range(len(tops)):
+            binding = summary_binding(source_session, index)
+            previous = old_indices.get(binding)
+            review = old_reviews.get(previous) or {}
+            if (previous in old_texts and not review.get("error")
+                    and (review.get("llm_usage") or {}).get("processing_complete")):
+                review["llm_usage"]["original_line_indices"] = summary_line_indices(source_session, index)
+                summaries[index], summary_reviews[index], bindings[index] = old_texts[previous], review, binding
     system_prompt = options.get("summary_system_prompt")
     if system_prompt is None:
         system_prompt = options.get("system_prompt")
@@ -3204,9 +3225,11 @@ def summarize_pipeline_segments(
                     source_links=[link.to_dict() for link in review.source_links],
                     review_warnings=[w.to_dict() for w in review.warnings],llm_usage=partial.llm_usage)
 
+        if source_session:
+            bindings[top_index] = summary_binding(source_session, top_index)
         save_pipeline_state(pipeline_id, result_refs={
             "summary_progress": {"completed_tops": top_index + 1, "total_tops": len(tops),
-                                 "summary_contract": summary_contract,
+                                 "summary_contract": summary_contract, "bindings": bindings,
                                  "summaries": summaries, "summary_reviews": summary_reviews}})
 
     return summaries, summary_reviews
@@ -3313,7 +3336,11 @@ def _run_pipeline_job(
         pdf_ids = [item["id"] for item in (pdf_extraction or {}).get("items", []) if item["kind"] == "agenda"] if exact_pdf_agenda else []
         if options.get("auto_detect_tops_from_pdf") and not known_tops and pdf_extraction and not exact_pdf_agenda:
             raise ValueError("Transkriptzuordnung hat die geprüfte PDF-Agenda verändert")
-        top_ids = durable.checkpoint("pipeline:top_ids", lambda: pdf_ids + [str(uuid.uuid4()) for _ in tops[len(pdf_ids):]])
+        # A partial detector result can change length or order on the next attempt.
+        top_ids = list(pdf_ids)
+        for i in range(len(pdf_ids), len(tops)):
+            identity = json.dumps([pipeline_id, tops[i], tops[:i].count(tops[i])])
+            top_ids.append(str(uuid.uuid5(uuid.NAMESPACE_URL, identity)))
         for identity in ((agenda_info.get('llm') or {}).get('provenance') or {}).get('identities', []):
             identity['top_uid'] = top_ids[identity['top_index']]
         # Freeze the exact detector input and result before manual editing begins.
@@ -3355,15 +3382,17 @@ def _run_pipeline_job(
         else:
             from summarize import get_llm_config
             from gemma_summary import VERSION as gemma_version
-            summary_step = 'pipeline:summaries'
+            source_session = dict(transcript=transcript, tops=tops, top_ids=top_ids,
+                                  assignments=assignments, agenda_proposals=agenda_proposals)
+            bindings = [summary_binding(source_session, i) for i in range(len(tops))]
+            summary_step = "pipeline:summaries:" + durable.hash_value(json.dumps(bindings or transcript, sort_keys=True))
             config = get_llm_config(options.get('summary_model') or options.get('model')).with_summary_style(
                 options.get('summary_style'), options.get('custom_summary_prompt'))
             if config.is_gemma_prose:
                 summary_step += ':' + gemma_version + ':' + config.for_protocol().public_snapshot()['config_id']
             summaries, summary_reviews = durable.draft_checkpoint(summary_step, lambda: summarize_pipeline_segments(
                 pipeline_id, transcript=transcript, tops=tops, assignments=assignments, options=options,
-                source_session=dict(transcript=transcript, tops=tops, top_ids=top_ids,
-                                    assignments=assignments, agenda_proposals=agenda_proposals)),
+                source_session=source_session),
                 summaries_complete)
         summaries = {int(k): v for k, v in summaries.items()}
         summary_reviews = {int(k): v for k, v in summary_reviews.items()}

@@ -363,7 +363,7 @@ def test_pipeline_snapshot_rejects_manual_edits_and_retains_computed_result(monk
         assert client.post(f"/api/pipeline/{start['pipeline_id']}/draft-session").status_code == 409
     assert persistence.load_session(start['session_id'])['tops'] == ['Manual edit']
     with persistence.connect() as db:
-        row = db.execute("SELECT value FROM durable_steps WHERE job_id=? AND step_key='pipeline:summaries'",
+        row = db.execute("SELECT value FROM durable_steps WHERE job_id=? AND step_key LIKE 'pipeline:summaries:%'",
                          (start['pipeline_id'],)).fetchone()
     assert 'Automatic text' in row[0]
 
@@ -718,3 +718,48 @@ def test_health_never_enumerates_profiles(monkeypatch):
     response = client.get("/health")
     assert response.status_code == 200 and "private" not in response.text
     assert set(response.json()["speaker_embeddings"]) == {"loaded", "on_demand"}
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_restart_validates_each_completed_topics_sources(monkeypatch, changed):
+    from conftest import FakeTranscriptionResult
+    from summarize import SummarizationResult
+    calls = []
+    original = main.save_pipeline_state
+    stopped = threading.Event()
+
+    def save(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if not stopped.is_set() and (kwargs.get("result_refs") or {}).get("summary_progress"):
+            stopped.set()
+            raise jobs.WorkerStopped("after A")
+        return result
+
+    def detect(*args, **kwargs):
+        complete = stopped.is_set()
+        return ["A", "B"], [0, 1, 0 if complete and changed else None], dict(
+            strategy="test", segments=[], uncertain_count=0,
+            llm=dict(processing_complete=complete, review_complete=complete)), {}
+
+    def summary(title, text, **kwargs):
+        calls.append(title)
+        return SummarizationResult(summary=text, duration_seconds=.1, llm_usage={"processing_complete": True})
+
+    monkeypatch.setattr(main, "save_pipeline_state", save)
+    monkeypatch.setattr(main, "detect_pipeline_agenda", detect)
+    monkeypatch.setattr(main, "summarize_segment", summary)
+    monkeypatch.setattr(main, "transcribe_audio", lambda *a: FakeTranscriptionResult(
+        [dict(speaker=str(i), text=f"Text{i}", start=i, end=i+1) for i in range(1,4)], 4))
+    with TestClient(main.app) as client:
+        start = client.post("/api/pipeline/start", files={"audio": ("a.wav", b"wav", "audio/wav")}).json()
+        key = start["pipeline_id"]
+        wait(lambda: stopped.is_set() and jobs.load(key)["state"] == "queued")
+    with persistence.connect() as db:
+        db.execute("UPDATE durable_jobs SET available_at=0 WHERE job_id=?", (key,))
+    monkeypatch.setattr(main, "transcribe_audio", lambda *a: pytest.fail("repeated audio"))
+    with TestClient(main.app):
+        wait(lambda: jobs.load(key)["state"] in {"completed", "review_required"})
+    session = persistence.load_session(start["session_id"])
+    assert calls == (["A", "A", "B"] if changed else ["A", "B"])
+    assert ("Text3" in session["summaries"][0]) == changed
+    assert session["summary_reviews"][0]["llm_usage"]["original_line_indices"] == ([0, 2] if changed else [0])
