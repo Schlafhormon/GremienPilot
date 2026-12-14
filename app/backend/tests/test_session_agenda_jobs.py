@@ -26,7 +26,7 @@ def session_with_pdf(tmp_path):
     state = {'tops': ['Manuell bearbeitet'], 'top_ids': ['top-a'], 'processing_mode': 'fast',
              'transcript': [{'line_id': 'line-a', 'speaker': 'S1', 'text': 'Haushalt', 'start': 0, 'end': 1}],
              'assignments': [0], 'pdf_source_job_id': source['job_id']}
-    persistence.save_session('session-1', state)
+    state['revision'] = persistence.save_session('session-1', state)['revision']
     return path, source, result, state
 
 
@@ -56,6 +56,7 @@ def test_restart_pdf_preserves_edits_and_restores_status_until_explicit_acceptan
     saved = client.put('/api/sessions/session-1', json=accepted)
     assert saved.status_code == 200, saved.text
     assert saved.json()['pdf_extraction'] == result
+    accepted['revision'] = saved.json()['revision']
     del accepted['pdf_source_job_id']
     assert client.put('/api/sessions/session-1', json=accepted).json()['pdf_source_job_id'] == job['job_id']
 
@@ -82,7 +83,7 @@ def test_explicit_pdf_draft_adoption_preserves_open_review(tmp_path):
         stop_reason='invalid_repair').to_dict()
     finish(source, draft, 'review_required')
     state = {**state, 'processing_mode': 'slow', 'pdf_source_job_id': None}
-    persistence.save_session('session-1', state)
+    state['revision'] = persistence.save_session('session-1', state)['revision']
     client = TestClient(main.app)
     response = client.put('/api/sessions/session-1', json={**state, 'tops': draft['tops'],
         'pdf_source_job_id': source['job_id']})
