@@ -213,6 +213,11 @@ class LLMConfig:
             LOCAL_LLM_HOSTS | {'llama', 'host.docker.internal'})
 
     @property
+    def is_local_endpoint(self):
+        return self.uses_local_llama or _base_url_host(self.base_url) in (
+            LOCAL_LLM_HOSTS | INTERNAL_LLM_HOSTS | {'host.docker.internal'})
+
+    @property
     def is_gemma_prose(self):
         return self.summary_style in GEMMA_STYLES
 

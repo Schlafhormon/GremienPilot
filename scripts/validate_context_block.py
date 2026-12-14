@@ -11,7 +11,6 @@ from pathlib import Path
 import sys
 import threading
 import time
-from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'app'/'backend'))
 import durable_jobs as durable
@@ -28,16 +27,19 @@ def probe(job_id, output):
     if os.name == 'nt':
         raise RuntimeError('Run inside Linux; never open the live volume from Windows SQLite')
     job = durable.load(job_id)
+    if not job or job['kind'] != 'pipeline' or job['state'] == 'running':
+        raise RuntimeError('Expected a pipeline which is not running')
     pipeline = persistence.load_pipeline_job(job_id)
     with persistence.connect() as db:
         records = dict(db.execute('SELECT step_key,value FROM durable_steps WHERE job_id=?',(job_id,)))
     options = pipeline['result_refs']['options']
     model = options.get('agenda_model') or options.get('model')
     config = get_llm_config(model)
-    if urlparse(config.base_url).hostname not in {'ollama','localhost','127.0.0.1','host.docker.internal'}:
+    if not config.is_local_endpoint:
         raise RuntimeError('Probe requires a local model service')
     identities = json.loads(records['model-identities'])
-    if model_fingerprint(config) != identities.get(config.model):
+    fingerprint = model_fingerprint(config)
+    if not fingerprint.get('digest') or fingerprint != identities.get(config.model):
         raise RuntimeError('Model identity mismatch')
     if config.public_snapshot() != job['payload']['versions']['model']:
         raise RuntimeError('Model configuration mismatch')

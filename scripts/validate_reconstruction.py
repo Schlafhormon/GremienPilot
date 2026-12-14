@@ -12,7 +12,6 @@ from pathlib import Path
 import sys
 import threading
 import time
-from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app' / 'backend'))
 import durable_jobs as durable
@@ -55,9 +54,10 @@ def validate(job_id, output):
         options = pipeline['result_refs']['options']
         model = options.get('agenda_model') or options.get('model')
         config = get_llm_config(model)
-        if urlparse(config.base_url).hostname not in {'ollama', 'localhost', '127.0.0.1', 'host.docker.internal'}:
+        if not config.is_local_endpoint:
             raise ValueError('Local model service required')
-        if model_fingerprint(config) != steps['model-identities'][config.model]:
+        fingerprint = model_fingerprint(config)
+        if not fingerprint.get('digest') or fingerprint != steps['model-identities'][config.model]:
             raise ValueError('Model identity changed')
         transcript = [TranscriptUtterance(**{k: row.get(k) for k in ('speaker', 'text', 'line_id', 'start', 'end')})
                       for row in steps['pipeline:agenda-transcript:v1']]
