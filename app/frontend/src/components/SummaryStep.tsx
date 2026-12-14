@@ -42,6 +42,7 @@ export default function SummaryStep({
   tops,
   transcript,
   assignments,
+  sourceLines,
   summaries,
   setSummaries,
   summaryReviews = {},
@@ -99,12 +100,12 @@ export default function SummaryStep({
   } = useAudioSync(transcript);
 
   const getTranscriptForTop = useCallback((topIndex: number) => {
-    const indices = summaryReviews[topIndex]?.llm_usage?.original_line_indices;
+    const indices = sourceLines?.[topIndex] ?? summaryReviews[topIndex]?.llm_usage?.original_line_indices;
     if (Array.isArray(indices) && indices.every(i => Number.isInteger(i) && i >= 0 && i < transcript.length)) {
       return indices.map(i => transcript[i]!).filter(Boolean);
     }
     return transcript.filter((_, i) => assignments[i] === topIndex);
-  }, [assignments, transcript, summaryReviews]);
+  }, [assignments, transcript, sourceLines, summaryReviews]);
 
   useEffect(() => {
     setActiveSourceLine(null);
@@ -244,7 +245,11 @@ export default function SummaryStep({
         assignments: exportAssignments,
         speakerNames,
         summaries,
-        summaryReviews,
+        summaryReviews: Object.fromEntries(Object.entries(summaryReviews).map(([key, review]) => {
+          const current = sourceLines?.[Number(key)];
+          if (!current || !Array.isArray(review.llm_usage?.original_line_indices)) return [key, review];
+          return [key, { ...review, llm_usage: { ...review.llm_usage, original_line_indices: current } }];
+        })),
       });
       downloadBlob(blob, format);
     } catch (error) {
@@ -288,6 +293,7 @@ export default function SummaryStep({
   const topLines = hasTops ? getTranscriptForTop(selectedTop) : transcript;
   const selectedReview = summaryReviews[selectedSummaryIndex];
   const selectedSummaryState = summaryStates[selectedSummaryIndex];
+  const staleEvidence = selectedSummaryState?.status === 'review_required' && !!selectedSummaryState.change_reasons?.length;
   const selectedWarnings = selectedReview?.review_warnings ?? [];
   const structured = selectedReview?.structured ?? null;
   const isGemmaProse = structured?.verification?.source_contract === 'gemma-prose-review-v1';
@@ -589,7 +595,7 @@ export default function SummaryStep({
               ) : hasReviewContent ? (
                 <div className="space-y-3">
                   {selectedReview?.llm_usage?.processing_mode === 'fast' && <p className="text-xs text-gray-600">Ungeprüfter Entwurf. Fast – ohne automatische Inhaltsprüfung. Ungenauere Ergebnisse möglich.</p>}
-                  {selectedReview?.llm_usage?.processing_mode !== 'fast' && selectedReview?.llm_usage?.processing_complete === true && (!isGemmaProse || reviewComplete) && (
+                  {!staleEvidence && selectedReview?.llm_usage?.processing_mode !== 'fast' && selectedReview?.llm_usage?.processing_complete === true && (!isGemmaProse || reviewComplete) && (
                     <p className="text-xs text-gray-600">{isGemmaProse ? 'Verarbeitung und zwei unabhängige Inhaltsprüfungen abgeschlossen. Keine Garantie für Fehlerfreiheit.' : 'Automatische Quellen- und Vollständigkeitsprüfung abgeschlossen. Offene Prüffragen bleiben gesondert sichtbar.'}</p>
                   )}
                   {isGemmaProse && selectedReview?.llm_usage?.processing_mode !== 'fast' && !reviewComplete && <p className="text-xs text-amber-800">Entwurf erhalten; Inhaltsprüfung unvollständig oder für diese Fassung nicht aktuell.</p>}
@@ -603,7 +609,7 @@ export default function SummaryStep({
                             type="button"
                             onClick={() => jumpToTranscriptLine(warning.line_indices?.[0])}
                             className="block w-full text-left hover:underline disabled:no-underline"
-                            disabled={!warning.line_indices?.length}
+                            disabled={staleEvidence || !warning.line_indices?.length || !topLines[warning.line_indices[0]!]}
                             title={warning.excerpt || warning.message}
                           >
                             {warning.message}
@@ -648,18 +654,21 @@ export default function SummaryStep({
                                     className="text-sm text-gray-700"
                                   >
                                     <div>{item}</div>
-                                    {source?.grounding && <p className="text-xs font-medium">
+                                    {!staleEvidence && source?.grounding && <p className="text-xs font-medium">
                                       {source.grounding.evidence_status === 'exact' ? 'Exakt belegt · fachlich modellgeprüft' :
                                         source.grounding.evidence_status === 'source_range' ? 'Quelle eingegrenzt · unbestätigt' : 'Unbelegt · unbestätigter Vorschlag'}
                                     </p>}
                                     <div className="mt-1 flex flex-wrap gap-2">
-                                      {source?.missing_source ? (
+                                      {staleEvidence && source ? (
+                                        <span className="text-xs text-amber-900">Quelle nach Änderung prüfen</span>
+                                      ) : source?.missing_source ? (
                                         <span className="rounded border border-yellow-300 bg-yellow-50 px-2 py-0.5 text-xs font-medium text-yellow-800">
                                           Quelle fehlt
                                         </span>
                                       ) : source?.line_indices?.length ? (
                                         source.line_indices.map((lineIndex, evidenceIndex) => <button
                                           key={lineIndex}
+                                          disabled={!topLines[lineIndex]}
                                           type="button"
                                           onClick={() => jumpToTranscriptLine(lineIndex)}
                                           className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700 hover:bg-blue-100"

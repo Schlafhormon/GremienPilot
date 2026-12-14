@@ -57,6 +57,25 @@ function readBlobAsText(blob: Blob): Promise<string> {
 }
 
 describe('SummaryStep', () => {
+  it('uses the current line of a TOP for playback and export after a preceding split', async () => {
+    const user = userEvent.setup();
+    const review = { source_links: [], review_warnings: [{ kind: 'test', severity: 'info',
+      line_indices: [0], excerpt: 'Haushalt wird beraten', message: 'Zur Quelle' }],
+      llm_usage: { original_line_indices: [1] } };
+    const lines = [transcript[0]!, { ...transcript[0]!, text: 'Neue Zeile' }, transcript[1]!];
+    renderSummaryStep({ audioUrl: '/audio/test.wav', assignments: [0, 0, 1], transcript: lines,
+      sourceLines: [[0, 1], [2]], summaryReviews: { 1: review } });
+    await user.click(screen.getByRole('button', { name: 'Haushalt' }));
+    await user.click(screen.getByRole('button', { name: 'Zur Quelle' }));
+    expect(screen.queryByText('Neue Zeile')).toBeNull();
+    expect(document.querySelector('audio')?.currentTime).toBe(5);
+    vi.mocked(exportProtocol).mockRejectedValueOnce(new Error('Datei im Test nicht schreiben'));
+    await user.click(screen.getByRole('button', { name: 'Text (.txt)' }));
+    expect(exportProtocol).toHaveBeenLastCalledWith(expect.objectContaining({
+      summaryReviews: { 1: { ...review, llm_usage: { original_line_indices: [2] } } },
+    }));
+  });
+
   it.each([360, 1280])('keeps focus in the regeneration dialog at %i px and restores it on Escape', async width => {
     vi.stubGlobal('innerWidth', width);
     const user = userEvent.setup();

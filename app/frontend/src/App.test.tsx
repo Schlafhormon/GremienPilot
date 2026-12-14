@@ -23,7 +23,7 @@ import {
   exportProtocol,
   startPipeline,
 } from './api';
-import type { PipelineJob, PipelineResultResponse, SessionResponse, SummaryJob } from './types';
+import type { PipelineJob, PipelineResultResponse, SessionResponse, SummaryJob, TranscriptLine } from './types';
 import { agendaSource } from './agendaProposals';
 
 vi.mock('./api', async (importOriginal) => ({
@@ -826,6 +826,41 @@ describe('App pipeline flow', () => {
     expect(await screen.findByText(/Sprecher benennen/i)).toBeInTheDocument();
     expect(screen.getByText(/Das Protokoll umfasst das gesamte Gespräch/i)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /direkt zum protokoll/i })).not.toBeInTheDocument();
+  });
+
+  it('switches from a whole conversation to stable individual TOPs only after explicit confirmation', async () => {
+    const user = userEvent.setup();
+    const original = pipelineResult({ tops: [], top_ids: [], assignments: [null, null], skipped_assignment: true,
+      summaries: { 0: 'Gesamtfassung' }, summary_states: {}, transcript: [
+        { line_id: 'a', text: 'Erster Beitrag', speaker: 'A', start: 0, end: 2 },
+        { line_id: 'b', text: 'Zweiter Beitrag', speaker: 'B', start: 2, end: 4 },
+      ], audio_url: null }).session;
+    vi.mocked(loadSession).mockResolvedValue(original);
+    vi.mocked(saveSession).mockImplementation(async payload => ({ ...payload, session_id: 'session-1', revision: 2 }));
+    window.history.replaceState(null, '', '/sessions/session-1');
+    render(<App />);
+    const add = await screen.findByRole('button', { name: 'TOP hinzufügen' });
+    await user.click(add);
+    expect(screen.getByDisplayValue('Gesamtfassung')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Abbrechen' }));
+    expect(saveSession).not.toHaveBeenCalled();
+    await user.click(add);
+    await user.click(screen.getByRole('button', { name: 'Gesamtfassung ablösen' }));
+    await user.click(screen.getByText('Erster Beitrag'));
+    await user.click(screen.getByText('TOPs bearbeiten'));
+    await user.click(screen.getByRole('button', { name: 'TOP hinzufügen' }));
+    await user.click(screen.getByText('Zweiter Beitrag'));
+    const draft = JSON.parse(localStorage.getItem('active-session-draft')!);
+    expect(draft.skipped_assignment).toBe(false);
+    expect(draft.summaries).toEqual({});
+    expect(new Set(draft.top_ids).size).toBe(2);
+    expect(draft.assignments).toEqual([0, 1]);
+    expect(draft.summary_states[0].source_snapshot.map((row: TranscriptLine) => row.line_id)).toEqual(['a']);
+    expect(draft.summary_states[1].source_snapshot.map((row: TranscriptLine) => row.line_id)).toEqual(['b']);
+    await user.click(screen.getByRole('button', { name: 'Zum Protokollentwurf' }));
+    await user.click(screen.getByRole('button', { name: 'Neu generieren' }));
+    await user.click(screen.getByRole('button', { name: /verbindlich starten/ }));
+    await waitFor(() => expect(startSummaryJob).toHaveBeenCalledWith('session-1', expect.objectContaining({ topIds: [draft.top_ids[0]] })));
   });
 
   it('keeps a pipeline summary when only the TOP title changes', async () => {

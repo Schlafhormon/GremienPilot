@@ -551,6 +551,7 @@ export interface ProcessingStepProps {
 }
 
 export interface AssignmentStepProps {
+  sourceLines?: number[][];
   pipelineWarnings?: string[];
   agendaJob?: import('./api').ModelJob | null;
   pdfJob?: import('./api').ModelJob | null;
@@ -586,6 +587,7 @@ export interface AssignmentStepProps {
 }
 
 export interface SummaryStepProps {
+  sourceLines?: number[][];
   sessionId?: string | null;
   pipelineIncomplete?: boolean;
   onBack: () => void;

@@ -1,5 +1,36 @@
 import type { AgendaProposals, TranscriptLine } from './types';
 
+// Keep in step with backend summary_line_indices. The scalar null means either
+// no assignment or joint deliberation. Only an unchanged, identified source
+// with multiple model targets can supply the latter.
+export function summaryLineIndices(
+  transcript: TranscriptLine[], assignments: (number | null)[], topIds: string[], proposals?: AgendaProposals | null,
+): number[][] {
+  const indices = topIds.map(() => [] as number[]);
+  const source = proposals?.source;
+  const usage = proposals?.result.llm;
+  const byModelId = new Map(usage?.provenance?.identities?.map(item => [item.top_id, source?.top_ids[item.top_index]]));
+  const byTopId = new Map(topIds.map((id, index) => [id, index]));
+  const joint = new Map(usage?.line_results?.filter(row => row.top_ids.length > 1).map(row => [row.line_id, row]));
+  transcript.forEach((line, index) => {
+    const assigned = assignments[index];
+    if (assigned != null) {
+      indices[assigned]?.push(index);
+      return;
+    }
+    const row = line.line_id && joint.get(line.line_id);
+    if (assigned !== null || !row || proposals?.result.assignments[row.index] !== null) return;
+    const original = source?.transcript[row.index];
+    if (!original || original.line_id !== line.line_id || original.speaker !== line.speaker ||
+        original.text !== line.text || original.start !== line.start || original.end !== line.end) return;
+    for (const modelId of new Set(row.top_ids)) {
+      const top = byTopId.get(byModelId.get(modelId) ?? '');
+      if (top !== undefined) indices[top]?.push(index);
+    }
+  });
+  return indices;
+}
+
 export function agendaSource(tops: string[], top_ids: string[], transcript: TranscriptLine[]) {
   return {
     tops,

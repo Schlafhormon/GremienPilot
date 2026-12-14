@@ -43,6 +43,7 @@ export default function AssignmentStep({
   transcript,
   setTranscript,
   assignments,
+  sourceLines,
   setAssignments,
   agendaDetection,
   pipelineWarnings = [],
@@ -125,7 +126,7 @@ export default function AssignmentStep({
   const getAssignmentCounts = (): Record<number, number> => {
     const counts: Record<number, number> = {};
     tops.forEach((_, index) => {
-      counts[index] = assignments.filter((a) => a === index).length;
+      counts[index] = sourceLines?.[index]?.length ?? assignments.filter((a) => a === index).length;
     });
     return counts;
   };
@@ -606,7 +607,15 @@ export default function AssignmentStep({
     onTranscriptStructureChange?.();
   };
 
-  const assignedCount = assignments.filter((a) => a !== null).length;
+  const sharedByLine = new Map<number, number[]>();
+  sourceLines?.forEach((indices, topIndex) => {
+    indices.forEach(index => {
+      if (assignments[index] === null && tops.length) {
+        sharedByLine.set(index, [...(sharedByLine.get(index) ?? []), topIndex]);
+      }
+    });
+  });
+  const assignedCount = assignments.filter((a) => a !== null).length + sharedByLine.size;
   const totalCount = transcript.length;
   const hasTops = tops.length > 0;
   const canProceed = hasSummaries || !hasTops || assignedCount > 0;
@@ -934,6 +943,7 @@ export default function AssignmentStep({
           <div ref={transcriptContainerRef} className="review-scroll flex-1 p-2" tabIndex={0} role="region" aria-label="Transkript">
             {transcript.map((line, index) => {
               const assignedTo = assignments[index] ?? null;
+              const shared = sharedByLine.get(index);
               const color = assignedTo !== null ? getColor(assignedTo) : null;
               const isCurrentLine = index === currentLineIndex;
               const isSelectedLine = index === selectedLineIndex;
@@ -1002,6 +1012,9 @@ export default function AssignmentStep({
                         }}
                         className="rounded py-1 text-left text-gray-800"
                       >{line.text}</button>
+                      {shared && <span className="ml-2 inline-flex rounded bg-blue-50 px-2 py-0.5 text-xs text-blue-800">
+                        Gemeinsam: {shared.map(i => tops[i]).join(' / ')}
+                      </span>}
                       {detectionSegment?.uncertain && (
                         <span className="ml-2 inline-flex items-center px-2 py-0.5 rounded bg-yellow-200 text-yellow-900 text-xs font-medium">
                           Unsicher
@@ -1196,13 +1209,13 @@ export default function AssignmentStep({
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className={`w-2.5 h-2.5 rounded-full ${color.dot}`} />
+                          {!agendaDetectionStale && <span className={`w-2.5 h-2.5 rounded-full ${color.dot}`} />}
                           <span className="font-medium text-sm text-gray-900 truncate">
                             {segment.top_title}
                           </span>
                         </div>
                         <div className="text-xs text-gray-500 mt-1">
-                          Zeilen {segment.start_index + 1}-{segment.end_index + 1} · {isReviewedSegment(segment) ? 'Modellprüfung abgeschlossen' : 'Modellprüfung offen'}
+                          {agendaDetectionStale && 'Früherer Stand · '}Zeilen {segment.start_index + 1}-{segment.end_index + 1} · {isReviewedSegment(segment) ? 'Modellprüfung abgeschlossen' : 'Modellprüfung offen'}
                         </div>
                         {segment.uncertain && (
                           <div className="mt-1 inline-flex items-center px-2 py-0.5 rounded bg-yellow-200 text-yellow-900 text-xs font-medium">

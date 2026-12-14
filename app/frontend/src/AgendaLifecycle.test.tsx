@@ -89,6 +89,28 @@ beforeEach(() => {
 });
 
 describe('agenda proposals across real editor state transitions', () => {
+  it('keeps both accepted TOPs current for a joint source until an explicit single assignment', async () => {
+    const user = userEvent.setup();
+    const line = stored.transcript![0]!;
+    stored.assignments = [null, 1];
+    stored.agenda_proposals!.result.assignments = [null, 1];
+    stored.agenda_proposals!.result.llm!.line_results![0]!.top_ids = ['agenda:0', 'agenda:1'];
+    stored.summaries = { 0: 'Text A', 1: 'Text B' };
+    stored.summary_states = {
+      0: { top_id: 'top-a', status: 'ready', source_snapshot: [{ ...line, line_id: 'line-a' }] },
+      1: { top_id: 'top-b', status: 'ready', source_snapshot: stored.transcript!.map(row => ({ ...row, line_id: row.line_id! })) },
+    };
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
+    expect(screen.getByRole('button', { name: 'DOCX' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: /Schulbau/ }));
+    expect(screen.getByText('TOP 1 Haushalt.')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /Zurück zur Transkriptprüfung/ }));
+    await user.click(screen.getByText('TOP 1 Haushalt.'));
+    expect(draft().summary_states![0]?.status).toBe('ready');
+    expect(draft().summary_states![1]?.status).toBe('review_required');
+  });
+
   it.each(['agenda', 'pdf'])('detaches and resumes the same %s job via history', async kind => {
     stored.processing_mode = 'fast';
     stored.has_pdf_source = true;

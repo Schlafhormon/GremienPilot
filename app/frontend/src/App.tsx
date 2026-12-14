@@ -61,7 +61,7 @@ import type {
   TranscriptLine,
 } from "./types";
 
-import { agendaSource, proposalsAreValid } from "./agendaProposals";
+import { agendaSource, proposalsAreValid, summaryLineIndices } from "./agendaProposals";
 
 // LocalStorage key for LLM settings
 const LLM_SETTINGS_KEY = "llm-settings";
@@ -201,13 +201,11 @@ function normalizeLineText(text: string): string {
 
 function currentSourceSnapshot(
   transcript: TranscriptLine[],
-  assignments: (number | null)[],
-  topIndex: number,
-  noTopMode: boolean
+  indices: number[]
 ) {
   const snapshot: Array<{ line_id: string; speaker: string; text: string }> = [];
-  transcript.forEach((line, lineIndex) => {
-    if (!noTopMode && assignments[lineIndex] !== topIndex) return;
+  indices.forEach(lineIndex => {
+    const line = transcript[lineIndex]!;
     const previous = snapshot[snapshot.length - 1];
     if (previous?.speaker === line.speaker) {
       previous.text = normalizeLineText(`${previous.text} ${line.text}`);
@@ -417,13 +415,17 @@ export default function App() {
     return () => window.removeEventListener('storage', handleStorage);
   }, [handleMissingSession, restoreCandidate?.sessionId]);
 
+  const sourceLines = useMemo(() => !tops.some(top => top.trim())
+    ? [transcript.map((_, index) => index)]
+    : summaryLineIndices(transcript, assignments, topIds, agendaProposals),
+    [tops, transcript, assignments, topIds, agendaProposals]);
   const effectiveSummaryStates = useMemo(() => {
     const noTopMode = tops.filter((top) => top.trim()).length === 0;
     const count = noTopMode ? 1 : tops.filter((top) => top.trim()).length;
     const next: Record<number, SummaryState> = {};
     for (let index = 0; index < count; index++) {
       const persisted = summaryStates[index];
-      const snapshot = currentSourceSnapshot(transcript, assignments, index, noTopMode);
+      const snapshot = currentSourceSnapshot(transcript, sourceLines[index] ?? []);
       const baseline = persisted?.source_snapshot ?? snapshot;
       const semantic = (items: typeof snapshot) => normalizeLineText(items.map(({ text }) => text).join(' '));
       const semanticChange = JSON.stringify(semantic(snapshot)) !== JSON.stringify(semantic(baseline));
@@ -448,7 +450,7 @@ export default function App() {
       };
     }
     return next;
-  }, [assignments, sessionId, summaries, summaryStates, topIds, tops, transcript]);
+  }, [sourceLines, sessionId, summaries, summaryStates, topIds, tops, transcript]);
   const summariesAreFresh = Object.values(effectiveSummaryStates).every(
     (state) => state.status === 'ready'
   );
@@ -1566,6 +1568,17 @@ export default function App() {
     setIsProcessing(false);
   };
 
+  const [pendingTopicChange, setPendingTopicChange] = useState<(() => void) | null>(null);
+  const topicChangeDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (pendingTopicChange) topicChangeDialog.current?.showModal();
+  }, [pendingTopicChange]);
+  useEffect(() => { setPendingTopicChange(null); }, [route.sessionId, route.view]);
+  const enterTopics = useCallback((action: () => void) => {
+    if (!tops.length && summaries[0]?.trim()) setPendingTopicChange(() => action);
+    else action();
+  }, [tops.length, summaries]);
+
   const handleDetectAgenda = useCallback(async (fresh = true, resume?: ModelJob) => {
     agendaAbortRef.current?.abort('detach');
     const controller = new AbortController();
@@ -1614,8 +1627,14 @@ export default function App() {
         throw new Error("Das Ergebnis passt nicht zum aktuellen Transkript oder zur Tagesordnung");
       }
       if (result.tops.length > tops.length) {
-        setTops(result.tops);
-        setTopIds(nextTopIds);
+        enterTopics(() => {
+          setTops(result.tops);
+          setTopIds(nextTopIds);
+          setSkippedAssignment(false);
+          setSkipAgendaDetection(false);
+          setAgendaProposals(proposals);
+        });
+        return;
       }
       // Even manual assignments made while awaiting detection remain untouched.
       setAgendaProposals(proposals);
@@ -1628,7 +1647,7 @@ export default function App() {
     } finally {
       if (requestId === agendaRequestRef.current) setIsDetectingAgenda(false);
     }
-  }, [tops, topIds, transcript, processingMode, enforceTopOrder, llmSettings.model, sessionId, pdfExtraction, agendaProposals]);
+  }, [tops, topIds, transcript, processingMode, enforceTopOrder, llmSettings.model, sessionId, pdfExtraction, agendaProposals, enterTopics]);
 
   const handleExtractPdf = useCallback(async (resume?: ModelJob) => {
     if (!sessionId) return;
@@ -1709,6 +1728,8 @@ export default function App() {
     setSummaries((values) => remap(values));
     setSummaryReviews((values) => remap(values));
     setSummaryStates((values) => remap(values));
+    setSkippedAssignment(!nextTops.length);
+    setSkipAgendaDetection(!nextTops.length);
     setTopIds(nextTopIds);
     setTops(nextTops);
   };
@@ -1896,6 +1917,25 @@ export default function App() {
 
       {!isProcessing && <StepIndicator currentStep={currentStep} />}
 
+      {pendingTopicChange && (
+        <dialog ref={topicChangeDialog} aria-labelledby="topic-change-heading" onCancel={() => setPendingTopicChange(null)}
+          className="m-auto w-[calc(100%-2rem)] max-w-lg rounded-xl p-5 backdrop:bg-black/40">
+          <h3 id="topic-change-heading" className="font-semibold">Protokoll nach TOPs gliedern?</h3>
+          <p className="my-3 text-sm">Die Einzeltexte ersetzen die bisherige Gesamtfassung. Kopieren Sie den Text vor dem Wechsel, wenn Sie ihn behalten möchten.</p>
+          <textarea aria-label="Bisherige Gesamtfassung" readOnly value={summaries[0]} rows={8} className="w-full rounded border p-2 text-sm" />
+          <div className="mt-4 flex flex-wrap justify-end gap-3">
+            <button type="button" className="rounded border px-3 py-2 text-sm" onClick={() => setPendingTopicChange(null)}>Abbrechen</button>
+            <button type="button" className="rounded bg-red-700 px-3 py-2 text-sm text-white" onClick={() => {
+              setSummaries({});
+              setSummaryStates({});
+              setSummaryReviews({});
+              pendingTopicChange();
+              setPendingTopicChange(null);
+            }}>Gesamtfassung ablösen</button>
+          </div>
+        </dialog>
+      )}
+
       {!isProcessing && (pipelineNotice || pipelineJob?.retained_result_available) && (
         <div className="mb-4 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1950,11 +1990,12 @@ export default function App() {
         />
       ) : currentStep === 2 ? (
         <AssignmentStep
+          sourceLines={sourceLines}
           onNext={() => showEditorStep(3)}
           tops={validTops}
           setTops={setTops}
           topIds={topIds}
-          onTopsChange={handleTopsChange}
+          onTopsChange={(next, ids) => enterTopics(() => handleTopsChange(next, ids))}
           transcript={transcript}
           setTranscript={setTranscript}
           assignments={assignments}
@@ -1974,7 +2015,7 @@ export default function App() {
           onExtractPdf={() => void handleExtractPdf()}
           onCancelPdf={() => pdfAbortRef.current?.abort()}
           pdfCandidate={pdfCandidate}
-          onApplyPdfCandidate={pdfCandidate && pdfResultReviewable(pdfCandidate, processingMode) ? handleApplyPdfCandidate : undefined}
+          onApplyPdfCandidate={pdfCandidate && pdfResultReviewable(pdfCandidate, processingMode) ? () => enterTopics(handleApplyPdfCandidate) : undefined}
           onTranscriptStructureChange={handleTranscriptStructureChange}
           audioUrl={audioUrl ?? undefined}
           speakerNames={speakerNames}
@@ -1985,6 +2026,7 @@ export default function App() {
         />
       ) : (
         <SummaryStep
+          sourceLines={sourceLines}
           sessionId={sessionId}
           pipelineIncomplete={!!pipelineJob && pipelineJob.status !== 'completed'}
           onBack={() => showEditorStep(2)}
