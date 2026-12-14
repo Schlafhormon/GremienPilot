@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgendaLLMUsage, AssignmentStepProps, TranscriptLine } from '../types';
@@ -123,6 +123,20 @@ describe('AssignmentStep', () => {
     await user.keyboard('{Enter}');
     expect(document.querySelector('audio')?.currentTime).toBe(5);
     expect(setAssignments).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes listening from assignment without creating a spurious undo entry', async () => {
+    const user = userEvent.setup();
+    const setAssignments = vi.fn();
+    renderAssignmentStep({ setAssignments, audioUrl: '/audio/test.wav', assignments: [0, 0] });
+    const second = screen.getByRole('button', { name: 'Zeile 2 zuordnen' });
+    await user.dblClick(second);
+    expect(document.querySelector('audio')?.currentTime).toBe(5);
+    expect(setAssignments).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /^rückgängig/i })).toBeDisabled();
+    await user.click(second);
+    await waitFor(() => expect(setAssignments).toHaveBeenCalledExactlyOnceWith([0, null]));
+    expect(screen.getByRole('button', { name: /^rückgängig/i })).toBeEnabled();
   });
 
   it('enables continuing once at least one line is assigned', async () => {

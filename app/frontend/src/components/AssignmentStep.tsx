@@ -86,6 +86,7 @@ export default function AssignmentStep({
       ? crypto.randomUUID()
       : `local-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
+  const pendingClick = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Audio sync hook
   const {
@@ -149,6 +150,24 @@ export default function AssignmentStep({
     setAssignmentHistory([]);
   }, [topIdentity, transcript.length]);
 
+  // A double-click delivers a normal click first. Hold the edit until we can
+  // distinguish it from a seek. Flush before a different click or key action.
+  const pendingAssignment = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const flush = (event: globalThis.MouseEvent | KeyboardEvent) => {
+      if (event.type === 'mousedown' && (event as globalThis.MouseEvent).detail > 1) return;
+      pendingAssignment.current?.();
+    };
+    window.addEventListener('mousedown', flush, true);
+    window.addEventListener('keydown', flush, true);
+    return () => {
+      window.removeEventListener('mousedown', flush, true);
+      window.removeEventListener('keydown', flush, true);
+      if (pendingClick.current !== null) clearTimeout(pendingClick.current);
+      pendingAssignment.current = null;
+    };
+  }, [sessionId, topIdentity, transcript.length, audioUrl]);
+
   const undoLastAssignmentChange = () => {
     const previous = assignmentHistory[assignmentHistory.length - 1];
     if (!previous) return;
@@ -183,14 +202,30 @@ export default function AssignmentStep({
 
     // Double-click to seek audio
     const line = transcript[lineIndex];
-    if (event.detail === 2 && audioUrl && line) {
+    if (event.detail >= 2 && audioUrl && line) {
+      if (pendingClick.current !== null) clearTimeout(pendingClick.current);
+      pendingAssignment.current = null;
       seekToLine(lineIndex, line);
       return;
     }
 
     if (tops.length === 0) return;
 
-    if (event.shiftKey && selectionStart !== null) {
+    const { shiftKey } = event;
+    if (audioUrl && event.detail === 1) {
+      pendingAssignment.current = () => {
+        if (pendingClick.current !== null) clearTimeout(pendingClick.current);
+        pendingAssignment.current = null;
+        assignLine(lineIndex, shiftKey);
+      };
+      pendingClick.current = setTimeout(pendingAssignment.current, 550);
+    } else {
+      assignLine(lineIndex, shiftKey);
+    }
+  };
+
+  const assignLine = (lineIndex: number, shiftKey: boolean) => {
+    if (shiftKey && selectionStart !== null) {
       // Range selection
       const start = Math.min(selectionStart, lineIndex);
       const end = Math.max(selectionStart, lineIndex);

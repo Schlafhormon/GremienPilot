@@ -68,6 +68,20 @@ export default function SummaryStep({
   const [exportingFormat, setExportingFormat] = useState<ExportFormat | null>(null);
   const [acceptedSummaryWarnings, setAcceptedSummaryWarnings] = useState(false);
   const [regenerationCandidate, setRegenerationCandidate] = useState<number[] | null>(null);
+  const regenerationDialog = useRef<HTMLDialogElement>(null);
+  const cancelRegeneration = useRef<HTMLButtonElement>(null);
+  const startRegeneration = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const dialog = regenerationDialog.current;
+    if (!dialog || !regenerationCandidate) return;
+    const opener = document.activeElement;
+    dialog.showModal();
+    cancelRegeneration.current?.focus();
+    return () => {
+      dialog.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [regenerationCandidate]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkSelectionOpen, setBulkSelectionOpen] = useState(false);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
@@ -742,7 +756,20 @@ export default function SummaryStep({
       </div>
 
       {regenerationCandidate !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" role="dialog" aria-modal="true" aria-labelledby="regeneration-title">
+        <dialog ref={regenerationDialog}
+          className="m-auto w-full max-w-[34rem] bg-transparent p-4 backdrop:bg-black/40"
+          aria-modal="true" aria-labelledby="regeneration-title"
+          onCancel={() => setRegenerationCandidate(null)}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setRegenerationCandidate(null);
+            } else if (event.key === 'Tab') {
+              event.preventDefault();
+              const next = event.target === cancelRegeneration.current ? startRegeneration : cancelRegeneration;
+              next.current?.focus();
+            }
+          }}>
           <div className="max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-6 shadow-xl">
             <h3 id="regeneration-title" className="text-lg font-semibold text-gray-950">
               {!hasTops ? 'Zusammenfassung des Gesprächs neu generieren?' : regenerationCandidate.length === 1 ? 'TOP-Zusammenfassung wirklich neu generieren?' : `${regenerationCandidate.length} TOP-Zusammenfassungen wirklich neu generieren?`}
@@ -756,10 +783,11 @@ export default function SummaryStep({
               Der Job läuft serverseitig weiter. Sie können die Seite verlassen und später zurückkehren.
             </p>
             <div className="mt-6 flex flex-wrap justify-end gap-3">
-              <button type="button" onClick={() => setRegenerationCandidate(null)} className="rounded border border-gray-300 px-4 py-2 text-sm">
+              <button ref={cancelRegeneration} type="button" onClick={() => setRegenerationCandidate(null)} className="rounded border border-gray-300 px-4 py-2 text-sm">
                 Abbrechen
               </button>
               <button
+                ref={startRegeneration}
                 type="button"
                 onClick={async () => {
                   const indexes = regenerationCandidate;
@@ -773,7 +801,7 @@ export default function SummaryStep({
               </button>
             </div>
           </div>
-        </div>
+        </dialog>
       )}
 
       {/* Export Section */}

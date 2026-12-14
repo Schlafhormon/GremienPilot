@@ -57,6 +57,29 @@ function readBlobAsText(blob: Blob): Promise<string> {
 }
 
 describe('SummaryStep', () => {
+  it.each([360, 1280])('keeps focus in the regeneration dialog at %i px and restores it on Escape', async width => {
+    vi.stubGlobal('innerWidth', width);
+    const user = userEvent.setup();
+    const start = vi.fn();
+    renderSummaryStep({ onRegenerateSummary: start });
+    const trigger = screen.getByRole('button', { name: 'Neu generieren' });
+    await user.click(trigger);
+    const cancel = screen.getByRole('button', { name: 'Abbrechen' });
+    const submit = screen.getByRole('button', { name: /verbindlich starten/ });
+    expect(cancel).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(submit).toHaveFocus();
+    await user.tab();
+    expect(cancel).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(trigger).toHaveFocus();
+    expect(start).not.toHaveBeenCalled();
+    await user.click(trigger);
+    await user.click(screen.getByRole('button', { name: /verbindlich starten/ }));
+    expect(start).toHaveBeenCalledExactlyOnceWith(0);
+    vi.unstubAllGlobals();
+  });
+
   it('labels a completed Fast result without claiming that it was checked', () => {
     renderSummaryStep({ summaryReviews: { 0: { source_links: [], review_warnings: [],
       llm_usage: { processing_complete: true, processing_mode: 'fast', review_status: 'skipped' } } } });
