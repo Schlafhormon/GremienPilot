@@ -1482,27 +1482,44 @@ export default function App() {
     });
   };
 
+  const prepareSummaryAction = async (useGemma?: boolean) => {
+    if (!sessionId || sessionId !== activeSessionIdRef.current) return;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    await saveChainRef.current;
+    if (saveConflictRef.current || sessionId !== activeSessionIdRef.current) return;
+    const submitted = buildSessionPayload({ current_step: 3, revision: sessionRevisionRef.current });
+    const persisted = await persistSession(submitted, useGemma);
+    if (saveConflictRef.current || sessionId !== activeSessionIdRef.current) return;
+    // Keep edits made in flight. Compare the normalized response with the
+    // exact content just submitted, not with the older session on disk.
+    summaryBaselineRef.current = submitted;
+    mergeServerSession(persisted);
+    if (!saveConflictRef.current) return persisted;
+  };
+
+  const handleSummaryActionError = (error: unknown) => {
+    if (!sessionId || sessionId !== activeSessionIdRef.current) return;
+    if (error instanceof SessionNotFoundError) {
+      handleMissingSession(sessionId);
+    } else if (error instanceof SessionConflictError) {
+      saveConflictRef.current = true;
+      setSessionConflict(error.message);
+    } else {
+      setSessionMessage(error instanceof Error ? error.message : 'Zusammenfassung konnte nicht aktualisiert werden.');
+    }
+  };
+
   const handleRegenerateSummaries = async (topIndexes: number[]) => {
     if (!sessionId || activeSummaryJobId || isGeneratingSummary || !topIndexes.length || saveConflictRef.current) return;
     setIsGeneratingSummary(true);
     try {
       const style = await generationStyle();
-      if (sessionId !== activeSessionIdRef.current) return;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      await saveChainRef.current;
-      const persisted = await persistSession({
-        ...buildSessionPayload({ current_step: 3 }),
-        session_id: sessionId,
-        revision: sessionRevisionRef.current,
-      }, Boolean(style.summaryStyle));
+      const persisted = await prepareSummaryAction(Boolean(style.summaryStyle));
+      if (!persisted) return;
       const revision = persisted.revision ?? sessionRevisionRef.current;
-      sessionRevisionRef.current = revision;
-      setSessionRevision(revision);
-      setSummaryStates(normalizeSummaryStates(persisted.summary_states));
-      summaryBaselineRef.current = persisted;
       const selectedIds = [...new Set(topIndexes)].map(topIndex =>
         normalizeSummaryStates(persisted.summary_states)[topIndex]?.top_id
           ?? (persisted.top_ids ?? topIds)[topIndex]
@@ -1516,14 +1533,11 @@ export default function App() {
           ? GENERIC_SUMMARY_PROMPT
           : llmSettings.systemPrompt,
       });
-      setSummaryJob(started);
+      if (sessionId === activeSessionIdRef.current) setSummaryJob(started);
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : "Unbekannter Fehler";
-      setSessionMessage(errorMessage);
-      if (error instanceof SessionConflictError) setSessionConflict(errorMessage);
+      handleSummaryActionError(error);
     } finally {
-      setIsGeneratingSummary(false);
+      if (sessionId === activeSessionIdRef.current) setIsGeneratingSummary(false);
     }
   };
 
@@ -1531,29 +1545,18 @@ export default function App() {
     if (!sessionId || saveConflictRef.current) return;
     setIsGeneratingSummary(true);
     try {
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-      }
-      await saveChainRef.current;
-      const persisted = await persistSession({
-        ...buildSessionPayload({ current_step: 3 }),
-        session_id: sessionId,
-        revision: sessionRevisionRef.current,
-      });
+      const persisted = await prepareSummaryAction();
+      if (!persisted) return;
       const revision = persisted.revision ?? sessionRevisionRef.current;
       const topId = normalizeSummaryStates(persisted.summary_states)[topIndex]?.top_id
         ?? (persisted.top_ids ?? topIds)[topIndex]
         ?? `whole-session:${sessionId}`;
       const accepted = await acceptExistingSummary(sessionId, topId, revision);
-      applySession(accepted);
-      setCurrentStep(3);
+      mergeServerSession(accepted);
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Zusammenfassung konnte nicht übernommen werden';
-      setSessionMessage(message);
-      if (error instanceof SessionConflictError) setSessionConflict(message);
+      handleSummaryActionError(error);
     } finally {
-      setIsGeneratingSummary(false);
+      if (sessionId === activeSessionIdRef.current) setIsGeneratingSummary(false);
     }
   };
 

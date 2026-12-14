@@ -19,6 +19,7 @@ import {
   pollSummaryJob,
   acceptExistingSummary,
   saveSession,
+  SessionConflictError,
   SessionNotFoundError,
   listSpeakerObservations,
   confirmSpeakerObservation,
@@ -720,6 +721,50 @@ describe('App pipeline flow', () => {
       revision: 4, summaries: refreshed.summaries, summary_reviews: refreshed.summary_reviews,
     })));
     expect(startSummaryJob).toHaveBeenCalledWith('session-1', expect.objectContaining({ topIds: ['top-1'] }));
+  });
+
+  it.each(['accept', 'regenerate'])('stops autosave on a simultaneous edit before summary %s', async action => {
+    const user = userEvent.setup();
+    const original = pipelineResult({ summary_states: { 0: { top_id: 'top-1', status: 'review_required' } } }).session;
+    vi.mocked(loadSession).mockResolvedValueOnce(original);
+    vi.mocked(saveSession).mockRejectedValueOnce(new SessionConflictError('Gleichzeitig bearbeitet'));
+    window.history.replaceState(null, '', '/sessions/session-1');
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
+    if (action === 'accept') await user.click(screen.getByRole('button', { name: 'Bestehende übernehmen' }));
+    else {
+      await user.click(screen.getByRole('button', { name: 'Neu generieren' }));
+      await user.click(screen.getByRole('button', { name: /verbindlich starten/i }));
+    }
+    await screen.findByText('Gleichzeitig bearbeitet');
+    fireEvent.change(screen.getByLabelText('Gremium'), { target: { value: 'Nur lokal' } });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+    expect(saveSession).toHaveBeenCalledOnce();
+    expect(startSummaryJob).not.toHaveBeenCalled();
+    expect(acceptExistingSummary).not.toHaveBeenCalled();
+  });
+
+  it('keeps edits made while accepting an existing summary', async () => {
+    const user = userEvent.setup();
+    const original = pipelineResult({ summary_states: { 0: { top_id: 'top-1', status: 'review_required' } } }).session;
+    vi.mocked(loadSession).mockResolvedValueOnce(original);
+    vi.mocked(saveSession).mockImplementation(async payload => ({ ...payload, session_id: 'session-1',
+      revision: (payload.revision ?? 0) + 1 }));
+    let finish!: () => void;
+    vi.mocked(acceptExistingSummary).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ...original, revision: 3, summary_states: { 0: { top_id: 'top-1', status: 'ready' } } });
+    }));
+    window.history.replaceState(null, '', '/sessions/session-1');
+    render(<App />);
+    await user.click(await screen.findByRole('button', { name: 'Zum Protokoll' }));
+    await user.click(screen.getByRole('button', { name: 'Bestehende übernehmen' }));
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.change(screen.getByLabelText('Gremium'), { target: { value: 'Korrektur während Annahme' } });
+    await act(async () => { finish(); });
+    expect(screen.getByLabelText('Gremium')).toHaveValue('Korrektur während Annahme');
+    await waitFor(() => expect(saveSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      revision: 3, export_metadata: expect.objectContaining({ committee: 'Korrektur während Annahme' }),
+    })));
   });
 
   it.each(['navigation', 'popstate', 'conflict'])('retains a concurrent local edit during an active summary job (%s)', async action => {
