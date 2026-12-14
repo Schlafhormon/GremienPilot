@@ -294,7 +294,9 @@ def image_for(component, flavor, target, registry_repo, progress, hf_token=None)
     if component == "backend":
         precache = os.environ.get("PROTOKOLL_PRECACHE_MODELS", "0")
         build += ["--build-arg", f"PRECACHE_MODELS={precache}"]
-        if precache == "1" and hf_token:
+        if precache == "1":
+            if not (hf_token or "").strip():
+                raise UpdateError("Zum Vorladen der Modelle HF_TOKEN setzen oder PROTOKOLL_PRECACHE_MODELS=0 wählen.")
             build_env["HF_TOKEN"] = hf_token
             build += ["--secret", "id=hf_token,env=HF_TOKEN"]
     ca = REPO / ".certs/custom-ca.crt"

@@ -244,6 +244,38 @@ class WorkerTests(unittest.TestCase):
 
 
 class ImageAndPathTests(unittest.TestCase):
+    def test_local_backend_preload_requires_nonempty_secret_without_exposing_it(self):
+        sha = "a" * 40
+        token = "synthetic-hf-token"
+        with tempfile.TemporaryDirectory() as root, patch.object(worker, "REPO", Path(root)), \
+                patch.object(worker, "command", return_value="") as docker:
+            ca = Path(root) / ".certs/custom-ca.crt"
+            ca.parent.mkdir()
+            ca.write_text("test-only")
+            for flavor, name in (("cpu", "Dockerfile"), ("gpu", "Dockerfile.gpu"),
+                                 ("blackwell", "Dockerfile.gpu-blackwell")):
+                for mode, value in (("1", None), ("1", ""), ("1", " \t"), ("1", token), ("0", None)):
+                    docker.reset_mock()
+                    progress = Mock()
+                    args = ("backend", flavor, sha, "test/project", progress, value)
+                    with self.subTest(flavor=flavor, mode=mode, valid=value == token), \
+                            patch.object(worker.os, "environ", {"PROTOKOLL_PRECACHE_MODELS": mode}):
+                        if mode == "1" and value != token:
+                            with self.assertRaisesRegex(worker.UpdateError, "HF_TOKEN"):
+                                worker.image_for(*args)
+                            self.assertFalse(any("build" in call.args[0] for call in docker.call_args_list))
+                            continue
+                        worker.image_for(*args)
+                        command = docker.call_args.args[0]
+                        self.assertEqual(command[:2], ["docker", "build"])
+                        self.assertIn(str(Path(root) / "app/backend" / name), command)
+                        self.assertIn(f"PRECACHE_MODELS={mode}", command)
+                        self.assertIn(f"id=custom_ca,src={ca}", command)
+                        self.assertNotIn(token, repr(command) + repr(progress.call_args_list))
+                        self.assertEqual("id=hf_token,env=HF_TOKEN" in command, mode == "1")
+                        if mode == "1":
+                            self.assertEqual(docker.call_args.kwargs["env"]["HF_TOKEN"], token)
+
     def test_git_mutations_run_with_checkout_owner_on_linux(self):
         repo = MagicMock()
         metadata = repo.__truediv__.return_value
