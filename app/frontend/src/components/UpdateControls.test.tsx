@@ -88,13 +88,23 @@ describe('Software-Updates', () => {
 
   it('abbreviates commit hashes in the update hint and keeps the full version in settings', async () => {
     const target = 'ab12345cdef678901234567890abcdef12345678';
-    mockServer({ ...available, target });
+    const server = mockServer({ ...available, target });
     render(<UpdateHarness />);
 
     await screen.findByRole('complementary', { name: 'Update-Hinweis' });
     expect(hint().getByTitle(target)).toHaveTextContent(/^ab12345$/);
     expect(hint().getByRole('status')).toHaveTextContent('Version ab12345 kann installiert werden.');
     expect(settings().getByText(target)).toBeVisible();
+    const replacement = 'b'.repeat(40);
+    server.set({ ...available, target: replacement });
+    server.calls.mockResolvedValueOnce(Response.json({ detail: 'Ziel geändert.' }, { status: 409 }));
+    await userEvent.click(hint().getByRole('button', { name: 'Update installieren' }));
+    expect(await hint().findByRole('alert')).toHaveTextContent('Ziel geändert.');
+    expect(await settings().findByText(replacement)).toBeVisible();
+    await userEvent.click(settings().getByRole('button', { name: 'Update installieren' }));
+    const bodies = server.calls.mock.calls.filter(([url]) => url.endsWith('/apply'))
+      .map(([, request]) => JSON.parse(String(request?.body)));
+    expect(bodies).toEqual([{ target_sha: target }, { target_sha: replacement }]);
   });
 
   it('leaves the app usable when self-updates are disabled', async () => {
@@ -143,7 +153,8 @@ describe('Software-Updates', () => {
     expect(fireEvent(dialog, new Event('cancel', { cancelable: true }))).toBe(false);
     expect(within(dialog).getByText(/Verbindung.*wiederhergestellt/)).toBeVisible();
     expect(server.calls).toHaveBeenCalledWith('/api/updates/apply', expect.objectContaining({
-      method: 'POST', headers: { 'X-GremienPilot-Update': '1' },
+      method: 'POST', headers: { 'X-GremienPilot-Update': '1', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target_sha: available.target }),
     }));
     expect(reload).not.toHaveBeenCalled();
 

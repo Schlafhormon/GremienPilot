@@ -9,7 +9,7 @@ Bei laufender Standardinstallation finden Sie alle Endpunkte und Datenformate in
 | `/health` | GET | Healthcheck |
 | `/api/updates/status` | GET | Konfiguration, laufenden Vorgang, Git-Stand und Transkriptionsstatus lesen |
 | `/api/updates/check` | POST | Branch prüfen, optional `?automatic=true` für die zeitlich begrenzte automatische Suche |
-| `/api/updates/apply` | POST | Zuletzt gefundenen Commit installieren |
+| `/api/updates/apply` | POST | Angezeigten Commit mit JSON `{"target_sha":"<40-stelliger Hash>"}` bestätigen. Bei fehlendem oder geändertem Ziel liefert die API 409. |
 | `/api/pipeline/start` | POST | End-to-End-Verarbeitung starten |
 | `/api/pipeline/{pipeline_id}` | GET | Pipeline-Status abrufen |
 | `/api/pipeline/{pipeline_id}/cancel` | POST | Pipeline abbrechen |

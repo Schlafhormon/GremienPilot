@@ -133,8 +133,10 @@ export default function useAppUpdates(transcriptionStarting: boolean, reload = r
 
   const apply = async () => {
     const latest = lastStatus.current;
+    // Bind approval to the value rendered with the clicked button, even if a poll just finished.
+    const target = status?.target;
     if (action.current || track.current || reloadStarted.current || transcriptionStarting ||
-      !latest?.enabled || latest.phase !== 'available' || latest.transcription_active) return;
+      !target || !latest?.enabled || latest.phase !== 'available' || latest.transcription_active) return;
 
     action.current = 'apply';
     actionCount.current += 1;
@@ -142,7 +144,7 @@ export default function useAppUpdates(transcriptionStarting: boolean, reload = r
     setError(null);
     rememberUpdate({ operationId: null, previousOperationId: latest.operation_id });
     try {
-      const next = await applyUpdate();
+      const next = await applyUpdate(target);
       if (isMounted.current) acceptStatus(next);
     } catch (reason) {
       if (isMounted.current) {

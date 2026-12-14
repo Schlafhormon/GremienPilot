@@ -81,11 +81,15 @@ export class UpdateRequestError extends Error {
   }
 }
 
-async function requestUpdate(path: string, signal: AbortSignal, mutate = false): Promise<UpdateStatus> {
+async function requestUpdate(path: string, signal: AbortSignal, mutate = false, target?: string): Promise<UpdateStatus> {
   const response = await fetch(`${API_BASE}/api/updates/${path}`, {
     cache: 'no-store',
     signal,
-    ...(mutate && { method: 'POST', headers: { 'X-GremienPilot-Update': '1' } }),
+    ...(mutate && {
+      method: 'POST',
+      headers: { 'X-GremienPilot-Update': '1', ...(target && { 'Content-Type': 'application/json' }) },
+      ...(target && { body: JSON.stringify({ target_sha: target }) }),
+    }),
   });
   if (!response.ok) {
     const error = await readApiError(response, 'Der Update-Dienst ist derzeit nicht erreichbar.');
@@ -102,8 +106,8 @@ export function checkForUpdate(automatic = false): Promise<UpdateStatus> {
   return requestUpdate(automatic ? 'check?automatic=true' : 'check', AbortSignal.timeout(45_000), true);
 }
 
-export function applyUpdate(): Promise<UpdateStatus> {
-  return requestUpdate('apply', AbortSignal.timeout(10_000), true);
+export function applyUpdate(target: string): Promise<UpdateStatus> {
+  return requestUpdate('apply', AbortSignal.timeout(10_000), true, target);
 }
 
 function normalizePipelineJob(data: PipelineJob): PipelineJob {

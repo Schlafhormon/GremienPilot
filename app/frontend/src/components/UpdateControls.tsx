@@ -19,10 +19,10 @@ export function UpdateSettings({ updates }: { updates: AppUpdates }) {
   return (
     <section aria-labelledby="update-settings-heading" className="space-y-3">
       <h3 id="update-settings-heading" className="text-sm font-semibold">Software-Updates</h3>
-      {status?.current && (
+      {(status?.current || available) && (
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm text-gray-700">
           <dt>Installierte Version</dt>
-          <dd className="break-all font-medium">{status.current}</dd>
+          <dd className="break-all font-medium">{status?.current || 'Unbekannt'}</dd>
           {available && status.target && (
             <>
               <dt>Verfügbare Version</dt>
@@ -43,7 +43,7 @@ export function UpdateSettings({ updates }: { updates: AppUpdates }) {
           </button>
         )}
         {status?.enabled && available && (
-          <button type="button" className={primaryButton} onClick={updates.apply} disabled={busy || transcriptionActive}>
+          <button type="button" className={primaryButton} onClick={updates.apply} disabled={busy || transcriptionActive || !status.target}>
             Update installieren
           </button>
         )}
@@ -136,7 +136,7 @@ export function UpdateOverlay({ updates }: { updates: AppUpdates }) {
           Erneut nach Updates suchen
         </button>
       ) : (
-        <button type="button" className={`mt-3 ${primaryButton}`} onClick={updates.apply} disabled={transcriptionActive || pending !== null}>
+        <button type="button" className={`mt-3 ${primaryButton}`} onClick={updates.apply} disabled={transcriptionActive || pending !== null || !target}>
           Update installieren
         </button>
       )}

@@ -91,7 +91,7 @@ def test_offline_worker_cannot_trigger_maintenance(worker):
     available(client, worker)
     first = request_record(worker)
     os.utime(worker / "heartbeat", (1, 1))
-    assert client.post("/api/updates/apply", headers=HEADER).status_code == 503
+    assert client.post("/api/updates/apply", headers=HEADER, json={"target_sha": COMMIT}).status_code == 503
     assert request_record(worker) == first
     assert client.get("/api/sessions").status_code == 200
 
@@ -103,7 +103,7 @@ def test_concurrent_apply_requests_share_one_operation(worker):
     def post():
         client = TestClient(main.app)
         ready.wait(timeout=5)
-        response = client.post("/api/updates/apply", headers=HEADER)
+        response = client.post("/api/updates/apply", headers=HEADER, json={"target_sha": COMMIT})
         assert response.json()["phase"] == "updating"
         return response.json()["operation_id"]
 
@@ -116,7 +116,7 @@ def test_concurrent_apply_requests_share_one_operation(worker):
 def test_maintenance_matches_apply_id_and_survives_restart(worker, monkeypatch, terminal):
     client = TestClient(main.app)
     available(client, worker)
-    assert client.post("/api/updates/apply", headers=HEADER).json()["phase"] == "updating"
+    assert client.post("/api/updates/apply", headers=HEADER, json={"target_sha": COMMIT}).json()["phase"] == "updating"
     apply = request_record(worker)
     assert apply["action"] == "apply" and apply["target"] == COMMIT
     monkeypatch.setenv("UPDATES_ENABLED", "false")
@@ -146,11 +146,11 @@ def test_apply_waits_for_durable_work_and_cancellation_cleanup(worker, kind, sta
     with persistence.connect() as db:
         db.execute("UPDATE durable_jobs SET state=?,owner=? WHERE job_id=?", (state, owner, job["job_id"]))
     assert client.get("/api/updates/status").json()["transcription_active"] is (kind != "summary")
-    assert client.post("/api/updates/apply", headers=HEADER).status_code == 409
+    assert client.post("/api/updates/apply", headers=HEADER, json={"target_sha": COMMIT}).status_code == 409
     assert request_record(worker)["action"] == "check"
     with persistence.connect() as db:
         db.execute("UPDATE durable_jobs SET state='cancelled',owner=NULL WHERE job_id=?", (job["job_id"],))
-    assert client.post("/api/updates/apply", headers=HEADER).json()["phase"] == "updating"
+    assert client.post("/api/updates/apply", headers=HEADER, json={"target_sha": COMMIT}).json()["phase"] == "updating"
 
 
 def test_legacy_transcription_blocks_apply_before_queue_migration(worker):
@@ -158,7 +158,7 @@ def test_legacy_transcription_blocks_apply_before_queue_migration(worker):
     available(client, worker)
     persistence.save_job("old", {"status": "pending"})
     assert client.get("/api/updates/status").json()["transcription_active"]
-    assert client.post("/api/updates/apply", headers=HEADER).status_code == 409
+    assert client.post("/api/updates/apply", headers=HEADER, json={"target_sha": COMMIT}).status_code == 409
 
 
 def test_deleting_session_cannot_remove_a_cancelling_workers_gate(worker):
@@ -169,7 +169,7 @@ def test_deleting_session_cannot_remove_a_cancelling_workers_gate(worker):
     durable_jobs.claim("working", 30)
     durable_jobs.cancel(job["job_id"])
     assert client.delete("/api/sessions/session").status_code == 409
-    assert client.post("/api/updates/apply", headers=HEADER).status_code == 409
+    assert client.post("/api/updates/apply", headers=HEADER, json={"target_sha": COMMIT}).status_code == 409
 
 
 @pytest.mark.parametrize("path", ["/api/transcribe", "/api/pipeline/start"])
@@ -193,11 +193,26 @@ def test_upload_admission_precedes_multipart_parsing(worker, path):
             try:
                 status = (await client.get("/api/updates/status")).json()
                 assert status["transcription_active"]
-                assert (await client.post("/api/updates/apply", headers=HEADER)).status_code == 409
+                assert (await client.post("/api/updates/apply", headers=HEADER, json={"target_sha": COMMIT})).status_code == 409
             finally:
                 release.set()
                 assert (await upload).status_code == 422
-            assert (await client.post("/api/updates/apply", headers=HEADER)).json()["phase"] == "updating"
+            assert (await client.post("/api/updates/apply", headers=HEADER, json={"target_sha": COMMIT})).json()["phase"] == "updating"
             assert (await client.post(path)).status_code == 503
 
     asyncio.run(race())
+
+
+def test_apply_binds_the_version_seen_by_each_client(worker):
+    first, second = TestClient(main.app), TestClient(main.app)
+    available(first, worker)
+    old = first.get("/api/updates/status").json()["target"]
+    second.post("/api/updates/check", headers=HEADER)
+    new = "c" * 40
+    write_result(worker, "available", target=new)
+    before = request_record(worker)
+    for payload in ({}, {"target_sha": old}):
+        assert first.post("/api/updates/apply", json=payload, headers=HEADER).status_code == 409
+        assert request_record(worker) == before
+    assert second.post("/api/updates/apply", json={"target_sha": new}, headers=HEADER).status_code == 200
+    assert request_record(worker)["target"] == new

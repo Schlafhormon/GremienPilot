@@ -27,6 +27,10 @@ CONTROL_PATHS = {"/api/updates/status", "/api/updates/check", "/api/updates/appl
 UPLOAD_PATHS = {"/api/transcribe", "/api/pipeline/start"}
 
 
+class Approval(BaseModel):
+    target_sha: str | None = None
+
+
 class UpdateStatus(BaseModel):
     enabled: bool
     auto_check: bool
@@ -149,12 +153,14 @@ class UpdateCoordinator:
             **operation(directory),
         )
 
-    def submit(self, action, automatic=False):
+    def submit(self, action, automatic=False, *, target=None):
         with self.lock:
             directory = state_directory()
             status = self.status(directory)
             if not status.enabled:
                 raise HTTPException(403, "Updates sind für diese Installation deaktiviert.")
+            if action == "apply" and (not target or target != status.target):
+                raise HTTPException(409, "Das Update-Ziel hat sich geändert. Bitte die neue Version prüfen.")
             if status.phase == "updating" or (action == "check" and status.phase == "checking"):
                 return status
             if action == "check" and automatic:
@@ -236,8 +242,8 @@ def install(app, cors_origins):
         return gate.submit("check", automatic)
 
     @routes.post("/apply", response_model=UpdateStatus)
-    def apply(request: Request):
+    def apply(request: Request, approval: Approval | None = None):
         validate_mutation(request, cors_origins)
-        return gate.submit("apply")
+        return gate.submit("apply", target=approval.target_sha if approval else None)
 
     app.include_router(routes)
