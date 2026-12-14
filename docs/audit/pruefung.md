@@ -1,69 +1,56 @@
-# Phase 1 · Prüfbericht
+# Phase 1 · Prüfbericht GremienPilot
 
-**Status** · Noch nicht gestartet
+**Status** · In Arbeit
 
 | Angabe | Wert |
 | --- | --- |
 | Branch | `codex/audit-and-fixes` |
-| Ausgangspunkt vor der Vorbereitung | `60a7e7f5aab2e611a98082565837c8621259ce7f` |
-| Tatsächlich geprüfter Commit | — |
-| Zeitraum und Testumgebung | — |
+| Ausgangspunkt vor der Vorbereitung | `60a7e7f5aab2e611a98082565837c8621259ce7f` (main) |
+| Tatsächlich geprüfter Commit | `b6fa6b2d2a0b7c5448cc501dab4345698051d90e` |
+| Prüfdatum und Umgebung | 14.12.2026 · Windows, PowerShell und Git Bash, CPython 3.11.9, Node 24.23.0, npm 11.21.3, Chrome über Playwright CLI 0.1.26 |
+| Auftrag | [Phase 1](README.md) · Keine Produktänderung. Alle Pfade und Zeilen beziehen sich auf den geprüften Commit. |
 
 ## Kurzfassung
 
-Bei Abschluss die wichtigsten Auswirkungen, Befundzahlen nach Priorität und Art, offene Fragen und Grenzen der Aussagekraft zusammenfassen. Die Zuordnung der Bereiche folgt dem [Prüfauftrag](README.md).
+Zwischenstand · Inventar, lokale Tests und Ablaufproben abgeschlossen. Die Einzelbefunde werden nach Ursache abgeglichen. Die Übergabe steht noch aus.
 
 ## Abdeckung
 
-| Bereich | Geprüfte Dateien oder Gruppen und Abläufe | Methode und Ergebnis | Befund-IDs und Lücken |
-| --- | --- | --- | --- |
-| 1 · Oberfläche | — | — | — |
-| 2 · Backend und Daten | — | — | — |
-| 3 · Audio, PDF und Tagesordnung | — | — | — |
-| 4 · Modelle und Protokoll | — | — | — |
-| 5 · Installation und Betrieb | — | — | — |
-| 6 · Entwicklung und Auslieferung | — | — | — |
-| Durchgängige Sitzungsabläufe und Schnittstellen | — | — | — |
+Die 240 Pfade aus `git ls-files -z` sind disjunkt gezählt. Die Querverweise zeigen zusätzlich die Prüfung über Komponentengrenzen. Für jeden Bereich wurden Normalablauf, Abbruch oder Ausfall, Zustand nach Wiederkehr, Datenhaltung, Ressourcen, Protokollierung und Pflegeaufwand betrachtet. Ein statischer Nachweis ist als solcher gekennzeichnet. Die Tests belegen keine fachliche Modellgüte.
+
+| Inventar | Zuordnung und geprüfter Weg | Nachweis |
+| --- | --- | --- |
+| `app/frontend/` · 65 | Feld 1 · alle 47 unter `src/` einschließlich 16 Tests und Testsetup, sechs öffentliche Bilder, zwölf übrige Dateien. React-Einstieg, Layout, Schritte, Typen, Client, Hooks, Stile, Einstellungen/Updates, Browserzustand, Verlauf, Konflikte, Quellen, Audio, Sprecher, Protokoll und Export. Build, Proxy, Beispielumgebung, Ignore-Regeln und Anleitung auch Felder 5/6. | T02, T07–09, T14, T17 |
+| `app/backend/` · 86 | Feld 2 · `main`, `persistence`, `durable_jobs`, `resume_pipeline`, `updates`. FastAPI-Modelle und Routen, Fehlercodes, Uploads und Abruf, CRUD, Migration, konkurrierende SQLite-Transaktionen, Queue, Abbruch, Neustart und Löschen. Feld 3 · `transcribe`, `transcript_splitter`, `speaker_recognition`, `extract_tops`, `agenda_*`, `assignment_suggestions`. Feld 4 · `llm_*`, `gpu_resources`, `processing_mode`, `gemma_summary`, Prompt, `summarize`, `summary_grounding`, `source_contract`, `protocol_layout`, `export_protocol`. Inklusive aller 48 Tests/Fixtures, drei Drittanbieterdateien, 35 Dateien direkt im Backend einschließlich drei Dockerfiles, Python-/Umgebungsdateien und Lock. | T01, T03, T07–18 |
+| `scripts/` · 37 | Felder 5/6 · zehn Dateien direkt unter `scripts` einschließlich Konverter, Einstiegsskripten, Monitor und Validierung, zwei Gateway-Dateien, fünf Updater-Dateien, ein Monitortest. 19 unter `research/` einschließlich fünf Archiveinstiegen, Moderator-Konverter, Ersatz-CLI, separatem Python-Projekt und vier historischen 70B-Manifesten. | T04–06, T15–19 |
+| `k8s/` · 15 | Feld 5 · Anleitung, Deployment-Skript, Kustomization, Namespace, Backend mit PVC, Frontend einschließlich Ingress-Beispiel, llama, Secrets einschließlich Platzhalter. Selektoren, Konfiguration, Images, Readiness, DNS und persistente Pfade abgeglichen. | T06, T16–18 |
+| Wurzel und übrige Pfade · 12 | Felder 5/6 · `.certs/.gitkeep`, `.env.example`, `.gitattributes`, `.gitignore`, einziger Workflow in `.github/`, beide Compose-Dateien, beide Setups, `tests/setup.Tests.ps1`, `LICENSE`, `README.md`. | T00, T04–06, T16–19 |
+| `docs/` · 25 | Alle Felder · drei Auditunterlagen, vier Screenshots und 18 Fachdokumente. Aktueller Maßstab sind Bedienung, API, Installation, Zertifikate, Entwicklung, Konfiguration, Betriebs- und Fachverträge. `heuristic-top-assignment`, frühere Segmentverträge sowie die datierten Qualitäts- und Modusberichte sind historische Vergleichsstände. Die vier Screenshots dienen als Orientierung, keine aktuelle Testausgabe. | T00–19, insbesondere T17–19 |
+| Durchgängiger Vergleich | Browser → API → persistierter Job → Sitzung → Korrektur → Wiederöffnen → Datei. Zudem dieselben Schnittstellen mit gestörtem Netz, parallelen Clients, Teilantworten und ohne Einladung. | T07–15 |
 
 ## Prüfprotokoll
 
-| Test-ID | Arbeitsverzeichnis, Befehl oder Schritte | Testdaten und Voraussetzungen | Ergebnis und Umfang | Einschränkungen oder Ersatzprüfung |
-| --- | --- | --- | --- | --- |
+**Geltungsbereich** · Für T00–T19 gilt der obige Quellstand. T00 lief im Checkout, sonst dienten ein frisches `git archive` ohne lokale Konfiguration, temporäre Datenbanken, separate Upload- und Ausgabepfade oder reine Lesezugriffe auf versionierte Dateien. Keine Benutzerdaten, produktiven Modellverzeichnisse, Zertifikate, laufenden Installationen oder echten Zugangsdaten verwendet. Bezeichnungen wie „A“ und „B“ sind synthetisch. Temporäre Prüfprogramme sind keine Projektänderungen. Die Schritte und kleinsten Eingaben stehen hier und bei den Befunden.
 
-## Befundverzeichnis
-
-Jede Ursache erhält genau eine ID im Format `GP-001`, fortlaufend und unabhängig von der Priorität. Als Art sind Fehler, Verbesserung oder Verdacht vorgesehen. Reine Grenzen der Testumgebung stehen unter Prüflücken.
-
-| Priorität | Maßstab |
-| --- | --- |
-| P0 · Kritisch | Akuter Datenverlust, Offenlegung vertraulicher Inhalte oder vollständiger Ausfall |
-| P1 · Hoch | Falsche Protokollinhalte, erhebliche Risiken oder Ausfall eines Kernablaufs |
-| P2 · Mittel | Eingeschränkte Funktion, beeinträchtigte Zuverlässigkeit oder relevante Wartungsprobleme |
-| P3 · Niedrig | Begrenzte Auswirkungen auf Bedienung, Konsistenz, Lesbarkeit oder Dokumentation |
-
-| ID | Priorität | Art | Bereich und Kurzbefund | Abhängigkeiten |
-| --- | --- | --- | --- | --- |
-
-## Einzelbefunde
-
-Für jede ID folgenden Abschnitt ausfüllen. Exakte Fundstellen auf den geprüften Commit beziehen. Für nicht ausführbare Fälle einen nachvollziehbaren Codepfad und den fehlenden Nachweis angeben.
-
-```markdown
-### GP-NNN · Kurztitel
-
-- Priorität, Art und Begründung
-- Fundstellen mit Pfad, Symbol und Zeilen
-- Betroffener Ablauf und Voraussetzungen
-- Erwartetes Verhalten und Grundlage
-- Beobachtung, Reproduktion oder statischer Nachweis mit Test-ID
-- Ursache, Auswirkungen und verbleibende Unsicherheit
-- Empfohlene Korrektur und Abhängigkeiten
-- Prüffähige Abnahmekriterien und vorgeschlagener Regressionstest
-```
-
-## Prüflücken und Übergabe
-
-| Offene Prüfung | Grund und bereits versuchte Alternativen | Restrisiko | Nächster konkreter Prüfschritt |
+| Test-ID | Ort und Befehl oder Ablauf | Ergebnis und Umfang | Grenze oder Ersatz |
 | --- | --- | --- | --- |
-
-Vor der Übergabe Abdeckung, eindeutige IDs, Summen, Abnahmekriterien und die Beschränkung der Änderungen auf Prüfunterlagen kontrollieren. Danach den Status auf **Abgeschlossen** setzen und die empfohlene Bearbeitungsreihenfolge festhalten.
+| T00 | Wurzel · `git status --short --branch`, `git rev-parse HEAD main`, `git diff --stat main`, `git ls-files -z` | Arbeitsbaum anfangs sauber, nur drei vorbereitete Auditdateien gegenüber main, 240 Pfade. | Keine ignorierten lokalen Installationsdateien zur Bewertung benutzt. |
+| T01 | `app/backend` · `python -m pytest -ra` gemäß CI mit FastAPI 0.138.2, httpx 0.28.1, Pydantic 2.13.4, pytest 9.0.2, OpenAI 3.16.2, python-docx 1.2.0, ReportLab 5.0.0, pdfplumber 0.11.10, NumPy 2.4.2, markdown-it-py 4.3.0 und Multipart. Fehlende Pakete per `pip --use-feature=truststore --target` im temporären Verzeichnis ergänzt und per `PYTHONPATH` eingebunden. | **973 bestanden, 1 fehlgeschlagen, 9 übersprungen**, 231 s. Einziger Fehler in `tests/test_gemma_summary.py::test_displayed_prompt_matches_inference_prompt`. Erfasst u. a. Fast/Slow, Fehler und Retries, CPU/GPU-Koordination, PDF-Text/Scan, Segmentierung, Jobs, Wiederaufnahme und Updates. | `conftest.py` ersetzt Transkription und begrenzt Modelltransport. Windows-Skips separat unter T05. |
+| T02 | `app/frontend` · `npm ci --no-fund --no-audit --prefer-offline`, `npm test` (Script `vitest run`), `npm run typecheck`, `npm run lint`, `npm run build` | 376 Pakete, **207/207** in 16 Testdateien, alle vier Prüfungen Exit 0. Vitest 4.1.12. Hinweise zu esbuild-Installationsskript und JS-Bündel 537,75 kB, gzip 162,55 kB. | Node 24 lokal, CI 22. Kein gemessener Ladezeitfehler aus der Größenwarnung abgeleitet. |
+| T03 | Backend · Testgruppen `test_persistence`, `test_durable_jobs`, `test_resume_pipeline`, `test_summary_jobs`, `test_main`, `test_session_agenda_jobs`, `test_updates` und Quervergleich mit `docs/api.md`, `durable-jobs.md`, `night-processing.md` | Innerhalb T01 grün. Bestätigt u. a. atomare Kontrolle zweier angegebener Revisionen auf bestehender Zeile, Migrations- und Zeitdaten, Prozesssperre, Lease, Wiederverwendung fertiger Schritte, Publikationsmarken, Konfliktkopie und Abbruch. | Kein physischer Stromausfall. Zusätzliche Gegenfälle T10–13. |
+| T04 | Wurzel · `python -m unittest discover -s scripts/updater -v`, `python -m pytest scripts/tests`, `powershell -NoProfile -File tests/setup.Tests.ps1` | **13/13**, **2/2**, **PASS**. Temporäre lokale Git-Ursprünge, gemockte Installation, SQLite-Sentinel im Monitoring, per AST extrahierte PS-Funktionen mit Docker-/HTTP-Doubles, Fehlerausgabe, Timeout, Ersteinrichtung und Erhalt eigener Einstellungen. | Kein Docker-Neustart. Im Archiv fehlt `.git`, dadurch bedingte Labelprüfung im PS-Test ausgelassen. |
+| T05 | Wurzel · Git Bash `bash -n` je für `setup.sh`, `k8s/deploy.sh`, `scripts/llama-entrypoint.sh`, `scripts/ollama-entrypoint.sh`. Neun Funktionen/Fälle aus `test_setup_defaults.py` außerhalb des pytest-Skip-Markers direkt in Temp-Ordnern aufgerufen. | Vier Syntaxprüfungen erfolgreich. **9/9 Ersatzfälle** nach Übersetzung der Testpfade ins Git-Bash-Format und LF für den generierten Serverstub. Konfiguration, Portvorrang, richtige/falsche Prüfsumme, drei Startfälle, Ollama-Modell vorhanden/fehlend. | Kein Linux-CI-Lauf. Die neun Skips in T01 bleiben ausgewiesen. |
+| T06 | Wurzel · `docker compose --env-file case.env -f docker-compose.yml` optional mit `-f docker-compose.gpu.yml`, jeweils `config --format json`. Testprojekt und synthetische Tokens, Cache fehlt/leer/`/custom`. `kubectl kustomize k8s` und YAML-Parse. | Compose 5.5.1, **6/6** gültig mit backend, web, frontend, updater, llama. CPU bzw. CUDA und GPU-Reservierung, Ports, Volumes und tatsächlich aufgelöste Werte kontrolliert. kubectl 1.36.1/Kustomize 5.8.1 rendert zehn Ressourcen inklusive drei Services, zwei Deployments, StatefulSet, PVC und SealedSecret. | Keine lokale Override-Datei, kein Clusterzugriff, kein `up`, Build, Deployment oder Herunterladen von Modellen. |
+| T07 | Lokale Integration · Uvicorn 0.56.0 auf Loopback, echte FastAPI-Lifespan, Worker und SQLite, Vite-Build unter derselben Origin mit SPA-Routen. Chrome, 360 × 760. Vier Sekunden stummes Mono-WAV 16 kHz, Sprecher A/B bei 0–2 und 2–4 s, Antrag und kein Beschluss. Einseitiges Text-PDF aus `pdf_fixtures.pdf_bytes`, feste Antwort „1 Rat“. Slow, während blockierter Transkription Playwright `network-state-set offline`, Worker freigeben, danach `online`. | Genau ein POST zum Start vor dem nächsten Test. Polling erholt sich, beide Zeilen sichtbar, Zuordnungen `[0,0]`, PDF-Quelle vorhanden, Audio 206, Sprung zu 2 von 4 s. Zwei PDF-Entwürfe, zwei PDF-Prüfantworten, Prosa und zwei Slow-Prüfantworten. | Echte Uploads, Rendering und Persistenz. `FakeTranscriptionResult`, `AgendaModel`, feste PDF-/Gemma-Antworten anstelle von Inferenz. Die PDF-Antwort ist absichtlich klein und bildet nicht alle Fixture-Zeilen ab. |
+| T08 | T07 fortsetzen · Protokoll bearbeiten, „Audit Korrektur 47. Kein Beschluss.“ speichern, Reload, Verlauf → Öffnen → Protokoll, Hinweise akzeptieren, alle drei Dateien im Browser herunterladen. SQL `SELECT * FROM summaries WHERE session_id=?`, GET Sitzung und API-Exporte mit Transkript vergleichen. | Korrektur in UI, SQL, API und allen drei Downloads. DOCX 37.165 B, PDF 2.477 B, TXT 744 B. Inhalte per python-docx, pdfplumber und UTF-8 gelesen. Zusätzliche API-Exporte enthalten zweiten Beitrag und veralteten Prüfstand. Breite in Start, Prüfung und Protokoll bei 360 px sowie Prüfung bei 1280 px ohne horizontalen Seitenüberlauf. | Keine pixelgenaue Druck- oder Screenreaderabnahme. Tab/Escape und Doppelklick ergaben eigenständige Fehler. |
+| T09 | Derselbe Dienst · `POST /api/pipeline/start`, WAV ohne PDF, `processing_mode=fast`, `skip_agenda_detection=true`, Polling, GET, SQL und Export mit „Gesamtes Gespräch“. Danach im Browser wiederöffnen, zwei TOPs anlegen und je eine Zeile zuordnen. | Pipeline abgeschlossen, Revision 3 beim Abgleich, zwei Beiträge, `[null,null]`, gespeicherter Modus Fast. TXT, DOCX und PDF enthalten Fast-Hinweis und zweiten Beitrag. Nach Wechsel zu zwei TOPs scheitert der selektive Start. | Start über HTTP, Weiterbearbeitung in Chrome. Weitere Kombinationen mit PDF und Moduswechsel durch T01/T02. |
+| T10 | Laufenden Job an der Transkription anhalten, Sitzung nach Start neu laden. Moduswechsel, Titelkorrektur, veraltete Revision, Freigabe und `POST …/draft-session`. Original löschen und Kopie wieder laden. Separat laufende Pipeline abbrechen. | Moduswechsel 409, aktuelle Änderung 200, veraltete 409, manueller Titel bleibt, Konfliktkopie 200. Audio der Kopie wechselt von 200 zu 404. Abbruch 200 und Endzustand `cancelled`. | Kontrollierter Haltepunkt im Double. T11 trennt das frühere Upload-Zeitfenster. |
+| T11 | FastAPI TestClient und zwei asynchrone ASGI-Requests · erste Upload-Schreiboperation vor Aufruf des Originals an einer Barriere anhalten. Parallel schreiben und starten. Zusätzlich fehlende Revision, Löschen mit altem PUT, nachträglich verknüpfter Einzeljob, Größenlimit und 4-Byte-Range. | Zwei Starts 200 und zwei eingereihte Jobs. Korrektur überschrieben. Gelöschter Stand wiederherstellbar, nachträglich gebundener Job noch lesbar. Negativfälle unten mit exakten Eingaben. | Synthetische Daten, kein Lasttest mit 2 GiB. |
+| T12 | TestClient und SQLite · `setup_speaker_session`, zwei gleiche Vektoren, Profil anlegen, ablehnen, erneut abgleichen, altes PUT, falsche Observation, Marker in Health. Zwei verschiedene vier Byte lange Dateien als WAV und PDF in `durable.submit`, Job abgeschlossen, Frist 1 Tag, Uhr +180.000 s, Dry-Run und Apply. | Vorschläge und Revisionen sowie verwaistes Profil reproduziert. Nur Testdateien im Wegwerfverzeichnis. Dry-Run listet zwei und belässt beide, Apply entfernt beide. | Keine realen Stimmen. Die beiden Dateien testen die Dateizuordnung unabhängig vom Decoder. |
+| T13 | Temporäre DB · wartende Transkription und fehlschlagendes `load_models`, Modellrevision zwischen Einreihen und Workerstart ändern. Altes Schema mit Zusatzspalte `telemetry_json` vor `resume` und `resume_sources` mit unbekanntem Job. `llm_diagnostics` mit 320 ms Verzögerung in demselben Eventloop. | Health 503 und Job fehlgeschlagen. Zweiter Fall Job `failed`, TOP `queued`. Beide Trockenläufe verändern Schema. Parallele Health-Anfrage kommt erst nach rund 310 ms durch. | Modellhalter/Verzögerung simuliert, echter lokaler Manager. |
+| T14 | Client- und Vertragsprüfung · `node --input-type=module` mit `mergeSummarySession` und drei Revisionen. UI-Effekte, Routen, Debounce, API-Calls, Vorschläge und Quellen mit `App` und Komponenten gegen Backendpfade verfolgt. Browser siehe T07–09. | Merge verliert fremden Namen. Positive Kontrollen für Wiederanlauf nach Netzfehler, Suche/Status, Undo, Fokusführung der Einstellungen, Abgrenzung von Texteingaben. | Weitere Mehrtab- und Wechselpfade statisch, soweit beim Befund kein Lauf genannt ist. |
+| T15 | Backend · `test_agenda_end_sources.workflow`, `SummaryModel`, gemocktes OpenAI-Streaming, `test_graded_publication` als Vorlage, `save_pipeline_session`, Umbenennung und direkte Export-POSTs. | Abruflimit, Konsolidierungsfehler, alte strukturierte Sitzung, Übernahme, Metadaten, Vorzeichen und leere Titel nachgestellt. `render_text` für Streichung. | Kein echter Provider. Korrekte fachliche Zuordnung ist aus Schemaerfolg allein nicht ableitbar. |
+| T16 | Setup, Updates und Betrieb · Skriptpfade mit T04–06 vergleichen. `prepare_gemma4.download` mit defekten Teilen und blockiertem Netz, `worker.running_revision` mit leeren Labels, `monitor_pipeline.main` mit Testuhr, Fake-Snapshot und gemockten Befehlen. | Zwei Prüfsummenfehler ohne erneuten Abruf, HEAD als laufende Revision, drei Messungen trotz Endstatus. Journal, Fast-Forward, Schutz laufender Jobs, Wartungsseite und Rückfallpfad verfolgt. | Kein echter Imagewechsel, Rollback oder Ausfall einer Installation. |
+| T17 | Wurzel · `ast.parse` aller 94 Python-Dateien (Backend-Grammatik 3.10, sonst 3.11), YAML-, XML-, TOML-, Paket- und Assetprüfung. `uv lock --check --offline --project app/backend --no-python-downloads`, analog Research, dort nach Cache-Fehler nochmals `--system-certs` online. | Syntax erfolgreich. uv 0.13.15 löst Backend-Lock mit 163 Paketen auf. Research-Lock nachweislich abweichend. Sieben Rasterbilder per Pillow verifiziert, drei SVGs als XML lesbar, lokale Referenzen gegengeprüft. MIT-Hinweise bytegleich, Qwen-Lizenz und Gemma-Verweise vorhanden. | Nachweis für Dateien und Verpackung, keine rechtliche Bewertung der Weitergabe. |
+| T18 | Workflow und Betriebsverträge statisch · Trigger, `needs`, Login/Push, Tags, Docker-Kontexte, COPY und Ignore-Regeln, Release-Secrets, Versionsbindung, K8s-Ersetzungen, Hostnamen. `model_fingerprint`, `version_snapshot` und Konfiguration mit synthetischen Werten. | PR ohne Push/Vorabladen, Push/Dispatch mit Veröffentlichung. Frontend und CPU amd64/arm64, GPU Runner-Plattform. Nur main-Push schreibt Manifeste nach Frontend und GPU. `public_snapshot` enthält Testprompt. Modelloverride erbt Digest, Schalter für Einbettungen ändert Versionssnapshot nicht. | Keine Registry, kein GitHub-Runner und keine Ausführung der Online-Sicherheitsaudits. |
+| T19 | Research-CLI mit temporärem UTF-8-JSON, echter `PdfAgendaExtractionResult`-Klasse und zwei `AssignmentSegment`-Objekten über derselben Zeile. Modellfunktionen gemockt. Archivweiterleitungen, Offline-Auswertung, Prüfskripte und Schutzbedingungen statisch verglichen. | PDF-Adapter wirft TypeError. Bei vollständiger Testagenda A/B resultieren `[None]` und leere Zusammenfassungen. Historisches 70B-Experiment getrennt vom Standardpfad. | Keine Ausführung an echten Sitzungen oder experimentellen Gewichten. |
