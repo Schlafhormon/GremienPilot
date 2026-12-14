@@ -1,6 +1,6 @@
 """Render only versioned deployment inputs in an empty project. Never contact an engine or cluster."""
-import json
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -18,6 +18,7 @@ def command(args, cwd):
     env = {k: v for k, v in os.environ.items()
            if k.upper() in {"PATH", "SYSTEMROOT", "PATHEXT", "TEMP", "TMP", "WINDIR",
                             "PROGRAMFILES", "PROGRAMDATA", "USERPROFILE", "HOME"}}
+    env["DOCKER_HOST"] = "tcp://127.0.0.1:1"
     return subprocess.run(args, cwd=cwd, env=env, timeout=30, check=True,
                           capture_output=True, text=True, encoding="utf-8").stdout
 
@@ -48,6 +49,29 @@ def test_compose_profiles(tmp_path, gpu, setting, cache):
     assert config["secrets"]["custom_ca"]["file"].endswith("sample.crt")
     assert [s["source"] for s in config["services"]["web"]["build"]["secrets"]] == ["custom_ca"]
     assert backend["build"]["dockerfile"] == ("Dockerfile.gpu" if gpu else "Dockerfile")
+
+
+@pytest.mark.skipif(not shutil.which("docker"), reason="Docker Compose unavailable")
+@pytest.mark.parametrize("gpu", [True, False])
+def test_compose_without_token_and_explicit_web_binding(tmp_path, gpu):
+    args = ["docker", "compose", "-p", "profile-test", "--env-file", "case.env"]
+    for name in (["docker-compose.yml", "docker-compose.gpu.yml"] if gpu else ["docker-compose.yml"]):
+        shutil.copy(ROOT / name, tmp_path)
+        args += ["-f", name]
+    (tmp_path / "case.env").write_text("FRONTEND_BIND_ADDRESS=192.0.2.1\n")
+    (tmp_path / ".certs").mkdir()
+    (tmp_path / ".certs/.gitkeep").touch()
+    (tmp_path / "app/backend").mkdir(parents=True)
+    name = "Dockerfile.gpu" if gpu else "Dockerfile"
+    shutil.copy(ROOT / "app/backend" / name, tmp_path / "app/backend")
+    services = json.loads(command(args + ["config", "--format", "json"], tmp_path))["services"]
+    assert services["frontend"]["ports"][0]["host_ip"] == "192.0.2.1"
+    assert services["backend"]["ports"][0]["host_ip"] == "127.0.0.1"
+    assert services["backend"]["environment"]["HF_TOKEN"] == ""
+    # Print the Bake plan without an engine or any actual build.
+    plan = json.loads(command(args + ["build", "--print", "backend"], tmp_path))["target"]["backend"]
+    assert plan["args"]["PRECACHE_MODELS"] == "0"
+    assert any("id=hf_token" in item and "env=HF_TOKEN" in item for item in plan["secret"])
 
 
 @pytest.mark.skipif(not shutil.which("kubectl"), reason="Kustomize unavailable")
