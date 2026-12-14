@@ -147,6 +147,7 @@ async def lifespan(app: FastAPI):
             app.state.models_loaded = True
         except Exception:
             logger.error("Could not prepare transcription models", exc_info=True)
+        manager.transcription_ready = app.state.models is not None
         recover_legacy_jobs()
         await manager.start()
         yield
@@ -2587,19 +2588,26 @@ def mutate_summary_session(
     raise RuntimeError("Sitzung wurde wiederholt zwischenzeitlich geändert")
 
 
-def finalize_summary_job_cancellation(summary_job_id: str, job: dict[str, Any]) -> None:
+def restore_unfinished_summaries(summary_job_id: str, job: dict[str, Any]) -> None:
     refs = dict(job.get("refs") or {})
     def restore(session):
+        changed = False
         ids = summary_top_ids(session)
         for top_id in refs.get("top_ids", []):
             if top_id not in ids:
                 continue
             index = ids.index(top_id)
             state = (session.get("summary_states") or {}).get(index, {})
-            if state.get("status") in {"queued", "running"} and state.get("generation_job_id", summary_job_id) == summary_job_id:
+            if state.get("status") in {"queued", "running"} and state.get("generation_job_id") == summary_job_id:
+                changed = True
                 state["status"] = refs.get("previous_statuses", {}).get(top_id, "missing")
                 state["updated_at"] = time.time()
+        return changed
     mutate_summary_session(job["session_id"], restore)
+
+
+def finalize_summary_job_cancellation(summary_job_id: str, job: dict[str, Any]) -> None:
+    restore_unfinished_summaries(summary_job_id, job)
     current = load_summary_job(summary_job_id) or job
     update_summary_job(summary_job_id, status="cancelled",
                        refs={**current.get("refs", {}), "current_top_id": None})
@@ -3503,7 +3511,10 @@ async def health_check():
         "models_loaded": bool(getattr(models, "whisper_model", None)) if on_demand else True,
         "models_on_demand": on_demand,
         "version": "0.1.0",
-        "speaker_embeddings": model_to_dict(speaker_embedding_diagnostics()),
+        "speaker_embeddings": {
+            "loaded": bool(getattr(models, "speaker_embedding_inference", None)),
+            "on_demand": on_demand and speaker_embedding_config_from_env().enabled,
+        },
     }
 
 
@@ -5244,11 +5255,13 @@ def mirror_durable_job(job):
                 update_job_state(transcription_id, status=status, error=job.get('error'))
     elif job['kind'] == 'summary':
         old = load_summary_job(job['job_id'])
-        if old is None or (old['status'] == status and old.get('refs', {}).get('execution_state') == state):
+        if old is None:
             return
-        if state == 'cancelled':
-            finalize_summary_job_cancellation(job['job_id'], old)
-        update_summary_job(job['job_id'], status=status, error=job.get('error'), refs={"execution_state": state})
+        if state in durable.TERMINAL:
+            restore_unfinished_summaries(job['job_id'], old)
+        if old['status'] != status or old.get('refs', {}).get('execution_state') != state:
+            update_summary_job(job['job_id'], status=status, error=job.get('error'),
+                               refs={"execution_state": state, "current_top_id": None})
     elif job['kind'] == 'transcription':
         update_job_state(job['job_id'], status=status, error=job.get('error'))
 

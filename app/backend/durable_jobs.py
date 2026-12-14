@@ -151,13 +151,31 @@ def version_snapshot(payload=None):
     return {"summary": (summary.for_protocol() if summary.is_gemma_prose else summary).public_snapshot(),
             "processing": {"mode": request.get("processing_mode", payload.get("processing_mode", "slow")),
                            "version": processing_version}, "transcription": {
-        "code": hashlib.sha256(Path(__file__).with_name('transcribe.py').read_bytes()).hexdigest(),
+        "code": {name: file_hash(Path(__file__).with_name(name)) for name in
+                 ("transcribe.py", "speaker_recognition.py", "transcript_splitter.py")},
         "policy": {key: os.environ.get(key) for key in ('WHISPER_MODEL', 'WHISPER_DEVICE',
-            'WHISPER_LANGUAGE', 'WHISPER_BATCH_SIZE', 'WHISPER_CPU_THREADS', 'SPEAKER_EMBEDDING_MODEL')}
+            'WHISPER_LANGUAGE', 'WHISPER_BATCH_SIZE', 'WHISPER_CPU_THREADS', 'SPEAKER_EMBEDDING_MODEL',
+            'SPEAKER_EMBEDDING_ENABLED', 'SPEAKER_EMBEDDING_FALLBACK_MODELS', 'SPEAKER_EMBEDDING_MIN_SECONDS',
+            'SPEAKER_EMBEDDING_MIN_SEGMENT_SECONDS', 'SPEAKER_EMBEDDING_MAX_SEGMENT_SECONDS',
+            'SPEAKER_EMBEDDING_MAX_SEGMENTS', 'SPEAKER_MATCH_AUTO_THRESHOLD', 'SPEAKER_MATCH_SUGGEST_THRESHOLD',
+            'SPEAKER_MATCH_TOP_K', 'SPEAKER_PROFILE_MAX_EMBEDDINGS_PER_MODEL')}
     }, "overrides": models, "model": get_llm_config(request.get("model"), processing_mode=mode).public_snapshot(), "policy": {
         key: os.environ.get(key) for key in policy_keys
     }, "code": {
         name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest() for name in files}}
+
+
+def versions_match(job):
+    def relevant(snapshot):
+        if job["kind"] in {"pipeline", "transcription"}:
+            return snapshot
+        result = {k: v for k, v in snapshot.items() if k != "transcription"}
+        if job["kind"] == "agenda":
+            code = snapshot.get("transcription", {}).get("code")
+            result["splitter"] = code.get("transcript_splitter.py") if isinstance(code, dict) else None
+        return result
+
+    return relevant(job["payload"]["versions"]) == relevant(version_snapshot(job["payload"]))
 
 
 def submit(kind, payload, job_id=None, documents=None):
@@ -171,14 +189,20 @@ def submit(kind, payload, job_id=None, documents=None):
     return load(job_id)
 
 
-def claim(owner, lease_seconds, now=None):
+def claim(owner, lease_seconds, now=None, transcription_ready=True):
     now = time.time() if now is None else now
     with persistence.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("""SELECT job_id FROM durable_jobs
-            WHERE (state IN ('queued','retry_wait') AND available_at<=?)
-               OR (state='running' AND lease_until<?)
-            ORDER BY created_at LIMIT 1""", (now, now)).fetchone()
+            WHERE ((state IN ('queued','retry_wait') AND available_at<=?)
+               OR (state='running' AND lease_until<?))
+              AND (? OR kind NOT IN ('transcription','pipeline') OR
+                (kind='pipeline' AND (EXISTS (SELECT 1 FROM durable_steps s
+                   WHERE s.job_id=durable_jobs.job_id AND s.step_key='pipeline:transcript')
+                 OR EXISTS (SELECT 1 FROM pipeline_jobs p JOIN transcription_jobs t
+                   ON t.job_id=p.transcription_job_id WHERE p.pipeline_job_id=durable_jobs.job_id
+                   AND t.status='completed'))))
+            ORDER BY created_at LIMIT 1""", (now, now, transcription_ready)).fetchone()
         if row is None:
             return None
         db.execute("""UPDATE durable_jobs SET state='running',owner=?,lease_until=?,heartbeat_at=?,
@@ -375,6 +399,7 @@ class Manager:
         self.max_attempts = max(1, int(os.environ.get("MODEL_JOB_MAX_ATTEMPTS", "3")))
         self.owner = str(uuid.uuid4())
         self.storage_fault = None
+        self.transcription_ready = True
 
     async def start(self):
         if self.started:
@@ -406,7 +431,7 @@ class Manager:
     def _loop(self):
         while not self.stop_event.is_set():
             try:
-                job = claim(self.owner + "/" + str(uuid.uuid4()), self.lease)
+                job = claim(self.owner + "/" + str(uuid.uuid4()), self.lease, None, self.transcription_ready)
                 self.storage_fault = None
             except STORAGE_ERRORS as exc:
                 self.storage_fault = type(exc).__name__
@@ -462,7 +487,7 @@ class Manager:
         try:
             if job['attempt'] > self.max_attempts:
                 raise RuntimeError("Job retry budget exhausted")
-            if job["payload"]["versions"] != version_snapshot(job["payload"]):
+            if not versions_match(job):
                 state, error = "failed", "Modell-/Promptkonfiguration geändert; neue Verarbeitung erforderlich"
             else:
                 with request_control(check, progress):

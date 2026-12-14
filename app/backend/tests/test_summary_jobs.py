@@ -247,3 +247,22 @@ def test_concurrent_speaker_and_time_edit_is_not_overwritten(session, monkeypatc
     assert latest['summaries'][0] == 'Alt A'
     assert latest['transcript'][0]['speaker'] == 'OTHER'
     assert persistence.load_summary_job(job_id)['status'] == 'failed'
+
+
+def test_version_failure_releases_only_this_jobs_unfinished_tops(session, monkeypatch):
+    import durable_jobs as jobs
+    job_id = start(session, ["a", "b"])
+    main.submit_legacy_job("summary", job_id)
+    current = persistence.load_session("meeting")
+    current["summary_states"][1]["generation_job_id"] = "other"
+    current["summaries"][2] = "Correction"
+    persistence.save_session("meeting", current)
+    monkeypatch.setenv("LLM_MODEL_REVISION", "changed")
+    jobs.Manager(lambda job: pytest.fail("must not run"), main.mirror_durable_job).execute(jobs.claim("test", 60))
+    assert jobs.load(job_id)["state"] == "failed"
+    saved = persistence.load_session("meeting")
+    assert saved["summary_states"][0]["status"] == session["summary_states"][0]["status"]
+    assert saved["summary_states"][1]["status"] == "queued"
+    assert saved["summaries"][0] == "Alt A" and saved["summaries"][2] == "Correction"
+    main.mirror_durable_job(jobs.load(job_id))
+    assert persistence.load_session("meeting") == saved

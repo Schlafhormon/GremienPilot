@@ -655,3 +655,66 @@ def test_database_integrity_error_keeps_worker_alive_and_is_visible_in_health(mo
         assert manager.storage_fault is None and manager.thread.is_alive()
     finally:
         asyncio.run(manager.stop())
+
+
+def test_offline_models_leave_transcription_queued_until_healthy_restart(tmp_path, monkeypatch):
+    from conftest import FakeTranscriptionModels, FakeTranscriptionResult
+    audio = tmp_path / "queued.wav"
+    audio.write_bytes(b"abcd")
+    persistence.save_job("rec", {"status": "pending", "file_path": str(audio)})
+    main.submit_legacy_job("transcription", "rec")
+    calls = []
+    def transcribe(*args):
+        calls.append("rec")
+        return FakeTranscriptionResult([dict(speaker="S", text="ok", start=0, end=1)], 1)
+    monkeypatch.setattr(main, "transcribe_audio", transcribe)
+    monkeypatch.setattr(main, "load_models", lambda: (_ for _ in ()).throw(RuntimeError("offline")))
+    with TestClient(main.app) as client:
+        assert client.get("/health").status_code == 503
+        assert jobs.claim("also-unavailable", 60, transcription_ready=False) is None
+        assert jobs.load("rec")["attempt"] == 0
+    monkeypatch.setattr(main, "load_models", FakeTranscriptionModels)
+    with TestClient(main.app) as client:
+        assert client.get("/health").status_code == 200
+        wait(lambda: jobs.load("rec")["state"] == "completed")
+    assert calls == ["rec"]
+
+
+def test_transcript_checkpoint_does_not_require_a_model_holder():
+    for job_id in ["blocked", "ready"]:
+        jobs.submit("pipeline", {}, job_id)
+    with persistence.connect() as db:
+        db.execute("INSERT INTO durable_steps VALUES ('ready', 'pipeline:transcript', '[]', 0)")
+    assert jobs.claim("worker", 60, transcription_ready=False)["job_id"] == "ready"
+    assert jobs.load("blocked")["attempt"] == 0
+
+
+@pytest.mark.parametrize("key", ["SPEAKER_MATCH_AUTO_THRESHOLD", "SPEAKER_EMBEDDING_ENABLED",
+                                  "SPEAKER_EMBEDDING_FALLBACK_MODELS", "transcript_splitter.py",
+                                  "speaker_recognition.py"])
+def test_worker_checks_only_relevant_input_dependencies(monkeypatch, key):
+    pipeline = jobs.submit("pipeline", {})
+    agenda = jobs.submit("agenda", {})
+    summary = jobs.submit("summary", {})
+    assert jobs.versions_match(pipeline)
+    if key.endswith(".py"):
+        before = jobs.file_hash
+        monkeypatch.setattr(jobs, "file_hash", lambda p: "other" if p.name == key else before(p))
+    else:
+        monkeypatch.setenv(key, "changed")
+    assert not jobs.versions_match(pipeline)
+    assert jobs.versions_match(agenda) == (key != "transcript_splitter.py")
+    assert jobs.versions_match(summary)
+
+
+def test_health_never_enumerates_profiles(monkeypatch):
+    monkeypatch.setattr(main.app.state, "models_loaded", True, raising=False)
+    monkeypatch.setattr(main.app.state, "models", SimpleNamespace(speaker_embedding_error="private error"), raising=False)
+    for i in range(10):
+        persistence.create_speaker_profile(f"private marker {i}")
+    client = TestClient(main.app)
+    assert "private marker" in client.get("/api/speaker-embeddings/diagnostics").text
+    monkeypatch.setattr(main, "load_speaker_profiles", lambda: pytest.fail("health queried profiles"))
+    response = client.get("/health")
+    assert response.status_code == 200 and "private" not in response.text
+    assert set(response.json()["speaker_embeddings"]) == {"loaded", "on_demand"}
