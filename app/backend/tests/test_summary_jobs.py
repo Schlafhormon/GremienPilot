@@ -266,3 +266,47 @@ def test_version_failure_releases_only_this_jobs_unfinished_tops(session, monkey
     assert saved["summaries"][0] == "Alt A" and saved["summaries"][2] == "Correction"
     main.mirror_durable_job(jobs.load(job_id))
     assert persistence.load_session("meeting") == saved
+
+
+def test_joint_review_round_trip_and_manual_override(session, monkeypatch):
+    from copy import deepcopy
+    from fastapi.testclient import TestClient
+
+    client = TestClient(main.app)
+    session["assignments"] = [0, None, 2, 3]
+    session["agenda_proposals"] = {
+        "source": {"transcript": deepcopy(session["transcript"]), "top_ids": session["top_ids"]},
+        "result": {"assignments": list(session["assignments"]), "llm": {
+            "provenance": {"identities": [{"top_id": "model:" + name, "top_index": i}
+                                          for i, name in enumerate(session["top_ids"])]},
+            "line_results": [{"index": 1, "top_ids": ["model:a", "model:b"]}],
+        }},
+    }
+    current = persistence.save_session("meeting", session)
+    calls = {}
+    def generate(title, text, **kwargs):
+        calls[title] = kwargs["source_lines"]
+        return SummarizationResult(summary="Text " + title, duration_seconds=1,
+                                   llm_usage={"processing_complete": True})
+
+    monkeypatch.setattr(main, "summarize_segment", generate)
+    main.run_summary_job(start(current, ["a", "b"]))
+    assert calls == {"A": ["S: A", "S: B"], "B": ["S: B"]}
+    path = "/api/sessions/meeting"
+    for uid in ("a", "b"):
+        saved = client.get(path).json()
+        accepted = client.post(f"{path}/summaries/{uid}/accept", json={"revision": saved["revision"]})
+        assert accepted.status_code == 200
+    saved = client.get(path).json()
+    assert [saved["summary_states"][k]["status"] for k in ("0", "1")] == ["ready", "ready"]
+    assert saved["summary_reviews"]["1"]["llm_usage"]["original_line_indices"] == [1]
+    export = {key: saved[key] for key in ("session_id", "assignments", "transcript", "tops", "summaries")}
+    result = client.post("/api/export", json={**export, "format": "txt"})
+    assert result.status_code == 200 and "Text A" in result.text and "Text B" in result.text
+    saved["assignments"][1] = 1
+    response = client.put(path, json=saved)
+    assert response.status_code == 200
+    changed = client.get(path).json()
+    assert changed["summary_states"]["0"]["status"] != "ready"
+    assert changed["summary_states"]["1"]["status"] == "ready"
+    assert changed["summary_reviews"]["0"]["llm_usage"]["original_line_indices"] == [0]
