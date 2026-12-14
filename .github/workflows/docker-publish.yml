@@ -10,9 +10,17 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  image-repository:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      path: ${{ steps.registry.outputs.path }}
+    steps:
+      - id: registry
+        run: echo "path=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
   test-frontend:
     runs-on: ubuntu-latest
     permissions:
@@ -128,7 +136,9 @@ jobs:
             --ignore-vuln PYSEC-2026-3929 --ignore-vuln PYSEC-2026-4174
 
   build-frontend:
-    needs: [test-frontend, dependency-security]
+    needs: [image-repository, test-frontend, dependency-security]
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -156,7 +166,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/frontend
+          images: ${{ env.REGISTRY }}/${{ needs.image-repository.outputs.path }}/frontend
           tags: |
             type=ref,event=branch
             type=ref,event=pr
@@ -178,7 +188,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   build-backend-cpu:
-    needs: [test-backend, dependency-security]
+    needs: [image-repository, test-backend, dependency-security]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -217,7 +227,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/backend
+          images: ${{ env.REGISTRY }}/${{ needs.image-repository.outputs.path }}/backend
           tags: |
             type=ref,event=branch
             type=ref,event=pr
@@ -244,7 +254,9 @@ jobs:
           cache-to: type=gha,mode=max
 
   build-backend-gpu:
-    needs: [test-backend, dependency-security]
+    needs: [image-repository, test-backend, dependency-security]
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -280,7 +292,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/backend
+          images: ${{ env.REGISTRY }}/${{ needs.image-repository.outputs.path }}/backend
           tags: |
             type=ref,event=branch,suffix=-gpu
             type=ref,event=pr,suffix=-gpu
@@ -316,12 +328,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Update K8s manifests with new image tags
-        run: |
-          SHA_TAG="sha-$(echo ${{ github.sha }} | cut -c1-7)"
-          echo "Updating K8s manifests to tag: ${SHA_TAG}"
-
-          sed -i "s|image: .*/frontend:.*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/frontend:${SHA_TAG}|" k8s/frontend/deployment.yaml
-          sed -i "s|image: .*/backend:.*|image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/backend:${SHA_TAG}-gpu|" k8s/backend/deployment.yaml
+        env:
+          FRONTEND_TAGS: ${{ needs.build-frontend.outputs.tags }}
+          BACKEND_TAGS: ${{ needs.build-backend-gpu.outputs.tags }}
+        run: python scripts/update_manifests.py
 
       - name: Commit and push manifest changes
         run: |
