@@ -11,6 +11,12 @@ FROM python:3.10-slim
 
 WORKDIR /app
 
+ARG PRECACHE_MODELS=1
+RUN --mount=type=secret,id=hf_token,required=false \
+    if [ "$PRECACHE_MODELS" = "1" ] && ! grep -q '[^[:space:]]' /run/secrets/hf_token 2>/dev/null; then \
+      echo "Provide the hf_token build secret or set PRECACHE_MODELS=0." >&2; exit 1; \
+    fi
+
 # Install system dependencies (ffmpeg required by whisperx, curl for health checks).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
@@ -27,22 +33,20 @@ ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     PIP_CERT=/etc/ssl/certs/ca-certificates.crt
 
-# Install uv for package management
-RUN pip install --no-cache-dir uv
+# Runtime distributions come from one hash-checked target export. Keep the
+# resolver outside the application environment and verify the installed set.
+ENV UV_NO_CACHE=1 UV_SYSTEM_CERTS=true UV_PYTHON_DOWNLOADS=never
+RUN python -m pip install --no-cache-dir uv==0.13.15
+COPY pyproject.toml uv.lock requirements-cu128.txt image_dependencies.py ./
+RUN python image_dependencies.py export cpu > /tmp/requirements.txt && \
+    uv venv --python "$(command -v python)" /opt/backend && \
+    uv pip sync --python /opt/backend/bin/python --require-hashes --strict /tmp/requirements.txt && \
+    uv pip check --python /opt/backend/bin/python
+ENV PATH="/opt/backend/bin:$PATH"
+RUN python image_dependencies.py verify cpu > /app/image-inventory.txt
 
-# Copy project files
-COPY pyproject.toml uv.lock ./
 COPY *.py ./
 COPY prompt_gemma.txt ./
-
-# Install dependencies
-ENV UV_NO_CACHE=1
-# Use the container's trusted CA certificates, including installed proxy CAs.
-ENV UV_SYSTEM_CERTS=true
-RUN uv pip install --system -e .
-
-# Create runtime directories after editable install so setuptools package
-# discovery does not treat them as Python packages.
 RUN mkdir -p uploads data
 
 # Public tokenizer only (~32 MB); no Hugging Face token or model weights needed.
@@ -55,10 +59,9 @@ ENV TORCH_HOME=/app/.cache/torch
 
 # Download all ML models at build time when enabled. The HuggingFace token is
 # provided via a BuildKit secret and is never persisted as an ARG, ENV or layer.
-ARG PRECACHE_MODELS=1
 RUN --mount=type=secret,id=hf_token,required=false \
     if [ "${PRECACHE_MODELS}" = "1" ]; then \
-      if [ -f /run/secrets/hf_token ]; then export HF_TOKEN="$(cat /run/secrets/hf_token)"; fi; \
+      export HF_TOKEN="$(cat /run/secrets/hf_token)"; \
       python -c "from transcribe import load_models; load_models()"; \
     else \
       echo "Skipping model pre-cache; provide HF_TOKEN at runtime if diarization requires it."; \

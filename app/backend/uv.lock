@@ -1229,7 +1229,10 @@ dependencies = [
 
 [package.optional-dependencies]
 test = [
+    { name = "numpy", version = "2.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
     { name = "pytest" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -1238,11 +1241,13 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28.0" },
     { name = "huggingface-hub", specifier = ">=0.24.0,<1.0" },
     { name = "markdown-it-py", specifier = ">=4.0.0,<5" },
+    { name = "numpy", marker = "extra == 'test'" },
     { name = "openai", specifier = ">=1.0.0" },
     { name = "pdfplumber", specifier = ">=0.10.0" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8.0.0" },
     { name = "python-docx", specifier = ">=1.1.2" },
     { name = "python-multipart", specifier = ">=0.0.12" },
+    { name = "pyyaml", marker = "extra == 'test'" },
     { name = "reportlab", specifier = ">=4.2.0" },
     { name = "torch", specifier = ">=2.7.0,<2.8.0" },
     { name = "torchaudio", specifier = ">=2.7.0,<2.8.0" },
