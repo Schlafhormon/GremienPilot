@@ -790,7 +790,8 @@ def test_manual_embedding_stays_local_to_requested_voice_until_last_reference(tm
     monkeypatch.setattr(main.app.state, "models", object(), raising=False)
 
     def extract(job, **kwargs):
-        assert {line["speaker"] for line in job["transcript"]} == {"SPEAKER_00"}
+        assert {line["speaker"] for line in job["transcript"]} == {"SPEAKER_00", "SPEAKER_01"}
+        assert job["requested_speakers"] == {"SPEAKER_00"}
         return [LocalSpeakerEmbedding(f"SPEAKER_0{i}", [1,0], "test", .9) for i in [0,1]]
     monkeypatch.setattr(main, "extract_job_speaker_embeddings_from_transcript", extract)
     client = TestClient(main.app)

@@ -267,6 +267,13 @@ def test_extract_local_embeddings_keeps_multiple_quality_filtered_references(
     assert embeddings[0].quality_metadata["excluded_short_count"] == 1
     assert embeddings[0].quality_metadata["excluded_overlap_count"] == 1
     assert inference.calls == [(0.0, 2.0), (2.0, 4.0), (4.0, 6.0)]
+    inference.calls.clear()
+    assert extract_local_speaker_embeddings(
+        audio=[0.0], diarize_segments=FakeDiarization(), embedding_inference=inference,
+        requested_speakers={"SPEAKER_01"},
+        config=SpeakerEmbeddingConfig(model_name="test", min_total_seconds=0.5, min_segment_seconds=0.5),
+    ) == []
+    assert inference.calls == []
 
 
 def test_extract_local_embeddings_accepts_whisperx_dataframe_segments(monkeypatch):
@@ -332,6 +339,13 @@ def test_extract_local_embeddings_accepts_whisperx_dataframe_segments(monkeypatc
     assert len(embeddings[0].reference_embeddings) == 3
     assert embeddings[0].quality_metadata["total_seconds"] == 6.0
     assert inference.calls == [(0.0, 2.0), (2.0, 4.0), (4.0, 6.0)]
+    inference.calls.clear()
+    assert extract_local_speaker_embeddings(
+        audio=[0.0], diarize_segments=FakeDataFrame(), embedding_inference=inference,
+        requested_speakers={"SPEAKER_01"},
+        config=SpeakerEmbeddingConfig(model_name="test", min_total_seconds=0.5, min_segment_seconds=0.5),
+    ) == []
+    assert inference.calls == []
 
 
 def test_embedding_loader_uses_fallback_when_primary_model_is_unavailable(

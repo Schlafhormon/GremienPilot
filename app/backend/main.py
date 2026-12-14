@@ -1706,6 +1706,7 @@ def _extract_job_speaker_embeddings_from_transcript(
         audio=audio,
         diarize_segments=TranscriptDiarization(transcript),
         embedding_inference=embedding_inference,
+        requested_speakers=job.get("requested_speakers"),
     )
 
 
@@ -1744,11 +1745,9 @@ def backfill_speaker_profile_embeddings(
                 job = load_job(job_id)
                 if job is None:
                     raise RuntimeError("Job nicht gefunden")
-                embeddings = extract_job_speaker_embeddings_from_transcript(
-                    job,
-                    models=models,
-                )
                 requested = {row["local_speaker_id"] for row in observations if row["job_id"] == job_id}
+                embeddings = extract_job_speaker_embeddings_from_transcript(
+                    {**job, "requested_speakers": requested}, models=models)
                 persist_job_speaker_embeddings(job_id, [e for e in embeddings if e.local_speaker_id in requested])
                 processed_jobs.add(job_id)
 
@@ -4562,8 +4561,8 @@ def create_manual_speaker_observation(
     models = getattr(app.state, "models", None)
     if models and not load_job_speaker_embedding(job_id, local_id) and speaker_embedding_config_from_env().enabled:
         try:
-            selected = [line for line in job["transcript"] or [] if line["speaker"] == local_id]
-            embeddings = extract_job_speaker_embeddings_from_transcript({**job, "transcript": selected}, models=models)
+            embeddings = extract_job_speaker_embeddings_from_transcript(
+                {**job, "requested_speakers": {local_id}}, models=models)
             references = [item for item in embeddings if item.local_speaker_id == local_id]
         except Exception as exc:
             logger.warning("Manual speaker reference unavailable (%s)", type(exc).__name__)

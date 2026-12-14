@@ -648,6 +648,7 @@ def extract_local_speaker_embeddings(
     diarize_segments: Any,
     embedding_inference: Any | None,
     config: SpeakerEmbeddingConfig | None = None,
+    requested_speakers: set[str] | None = None,
 ) -> list[LocalSpeakerEmbedding]:
     """Extract one normalized embedding per local diarization speaker."""
     config = config or speaker_embedding_config_from_env()
@@ -699,6 +700,9 @@ def extract_local_speaker_embeddings(
 
     results: list[LocalSpeakerEmbedding] = []
     for speaker, candidates in candidates_by_speaker.items():
+        # Keep *all* voices in the overlap filter, then restrict inference.
+        if requested_speakers is not None and speaker not in requested_speakers:
+            continue
         candidates = sorted(candidates, key=lambda item: _segment_duration(item), reverse=True)
         embeddings: list[list[float]] = []
         reference_embeddings: list[list[float]] = []
