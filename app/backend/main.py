@@ -1503,6 +1503,12 @@ def create_speaker_suggestion_observations(
     if not speaker_memory_opt_in or not session_id or not local_embeddings:
         return
 
+    existing_keys = {
+        (item["local_speaker_id"], item.get("profile_id"), item["status"])
+        for item in load_speaker_observations(session_id=session_id)
+    }
+    accepted = {speaker for speaker, _, status in existing_keys if status in {"confirmed", "manual"}}
+    rejected = {(speaker, profile) for speaker, profile, status in existing_keys if status == "rejected"}
     config = speaker_embedding_config_from_env()
     profiles = load_speaker_profiles()
     matches = []
@@ -1521,38 +1527,21 @@ def create_speaker_suggestion_observations(
             for profile in profiles
         }
         references = build_profile_references(profiles, embeddings_by_profile)
-        matches.extend(
-            match_speaker_embeddings(
-                model_local_embeddings,
-                references,
+        # Exclude declined pairs before choosing the highest scoring candidate.
+        for local in model_local_embeddings:
+            if local.local_speaker_id in accepted:
+                continue
+            eligible = [ref for ref in references if (local.local_speaker_id, ref.profile_id) not in rejected]
+            matches.extend(match_speaker_embeddings(
+                [local], eligible,
                 auto_threshold=config.auto_threshold,
                 suggest_threshold=config.suggest_threshold,
                 top_k=config.match_top_k,
-            )
-        )
-    if not matches:
-        return
-
-    existing_observations = load_speaker_observations(session_id=session_id)
-    existing_keys = {
-        (
-            observation.get("local_speaker_id"),
-            observation.get("profile_id"),
-            observation.get("status"),
-        )
-        for observation in existing_observations
-    }
-    accepted_local_speakers = {
-        observation.get("local_speaker_id")
-        for observation in load_speaker_observations(session_id=session_id)
-        if observation.get("status") in {"confirmed", "manual"}
-    }
+            ))
 
     for match in matches:
-        if match.local_speaker_id in accepted_local_speakers:
-            continue
         key = (match.local_speaker_id, match.profile_id, "suggested")
-        if key in existing_keys or (match.local_speaker_id, match.profile_id, "rejected") in existing_keys:
+        if key in existing_keys:
             continue
         save_speaker_observation(
             job_id=job_id,

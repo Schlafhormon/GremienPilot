@@ -561,6 +561,14 @@ def test_speaker_suggestions_are_recomputed_after_profile_is_saved(
         assert client.post(f"{url}/{observations[0]['observation_id']}/reject").status_code == 200
         main.refresh_speaker_suggestions_for_session(job_id="job-speakers", session_id=session_id)
         assert not persistence.load_speaker_observations(session_id=session_id, status="suggested")
+        # A lower-scoring eligible profile must not be hidden by the rejection.
+        other = persistence.create_speaker_profile("Alternatives Profil")
+        persistence.save_speaker_embedding(other["profile_id"], [0.98, 0.1],
+                                           model_name="test-embedding", quality=0.9)
+        main.refresh_speaker_suggestions_for_session(job_id="job-speakers", session_id=session_id)
+        alternatives = persistence.load_speaker_observations(session_id=session_id, status="suggested")
+        assert [(a["local_speaker_id"], a["profile_id"]) for a in alternatives] == [
+            ("SPEAKER_01", other["profile_id"])]
         assert client.post(url + "/manual", json={"local_speaker_id": "SPEAKER_01",
                            "profile_id": manual.json()["profile_id"]}).status_code == 200
 
