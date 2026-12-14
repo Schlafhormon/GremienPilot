@@ -93,6 +93,24 @@ def test_malformed_markdown_and_html_are_preserved_as_readable_text():
     render_protocol(document(value), 'pdf')  # ReportLab receives escaped text, not model-generated XML.
 
 
+def test_strike_is_visible_in_paragraph_and_table_even_with_nested_emphasis():
+    sentence = 'Antrag ~~**angenommen**~~ abgelehnt'
+    source = document(sentence + '\n\n| Status |\n|---|\n| ' + sentence + ' |')
+    text = render_protocol(source, 'txt').decode()
+    assert text.count('Antrag [gestrichen: angenommen] abgelehnt') == 2
+    doc = Document(BytesIO(render_protocol(source, 'docx')))
+    for paragraphs in (doc.paragraphs, doc.tables[-1].cell(1, 0).paragraphs):
+        assert any(r.text == 'angenommen' and r.bold and r.font.strike
+                   for p in paragraphs for r in p.runs)
+    with pdfplumber.open(BytesIO(render_protocol(source, 'pdf'))) as pdf:
+        assert sum((page.extract_text() or '').count('angenommen') for page in pdf.pages) == 2
+        words = [(page, w) for page in pdf.pages for w in page.extract_words() if w['text'] == 'angenommen']
+        assert len(words) == 2
+        for page, word in words:
+            assert any(line['x0'] <= word['x0'] + 1 and line['x1'] >= word['x1'] - 1
+                       and word['top'] < line['top'] < word['bottom'] for line in page.lines)
+
+
 def test_long_tables_span_pdf_pages_and_keep_every_final_row():
     table = '| Auftrag | Zahl |\n|---|---|\n' + '\n'.join(f'| Auftrag {i} | {i} |' for i in range(100))
     with pdfplumber.open(BytesIO(render_protocol(document(table), 'pdf'))) as pdf:

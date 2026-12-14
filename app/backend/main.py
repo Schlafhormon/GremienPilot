@@ -4542,9 +4542,9 @@ async def export_protocol_endpoint(request: ProtocolExportRequest):
     if not request.tops:
         raise HTTPException(status_code=400, detail="Keine TOPs vorhanden")
 
-    filtered_tops = [top.strip() for top in request.tops if top.strip()]
-    if not filtered_tops:
-        raise HTTPException(status_code=400, detail="Keine TOPs vorhanden")
+    export_tops = [top.strip() for top in request.tops]
+    if not all(export_tops):
+        raise HTTPException(status_code=400, detail="Jeder TOP benötigt einen Titel")
 
     metadata = ProtocolMetadata(
         committee=request.metadata.committee.strip(),
@@ -4578,7 +4578,7 @@ async def export_protocol_endpoint(request: ProtocolExportRequest):
     ]
     document = build_protocol_document(
         metadata=metadata,
-        tops=filtered_tops,
+        tops=export_tops,
         summaries=request.summaries,
         summary_reviews=request.summary_reviews,
         transcript=export_transcript,

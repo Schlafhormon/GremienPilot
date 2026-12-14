@@ -450,7 +450,7 @@ def render_pdf(document: ProtocolDocument) -> bytes:
 
 
 def _strip_bullet(text: str) -> str:
-    return re.sub(r"^[-*•]\s*", "", text).strip()
+    return re.sub(r"^[-*•]\s+", "", text).strip()
 
 
 def _docx_runs(paragraph, runs, *, bold=False):

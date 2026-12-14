@@ -66,6 +66,16 @@ def plain(runs):
     return ''.join(run.text for run in runs)
 
 
+def text_runs(runs):
+    """Preserve deletions across nested formatting in plain-text exports."""
+    from itertools import groupby
+    parts = []
+    for struck, group in groupby(runs, key=lambda run: run.strike):
+        value = plain(group)
+        parts.append(f'[gestrichen: {value}]' if struck else value)
+    return ''.join(parts)
+
+
 def parse_protocol(text):
     """Keep block order, original words, list numbering and every table cell."""
     tokens = MarkdownIt('commonmark', {'html': False, 'typographer': False}).enable(['table', 'strikethrough']).parse(text)
@@ -121,7 +131,7 @@ def parse_protocol(text):
 def text_table(rows):
     """Aligned plain-text columns, wrapping large cells without dropping text."""
     from textwrap import wrap
-    cells = [[plain(cell) for cell in row] for row in rows]
+    cells = [[text_runs(cell) for cell in row] for row in rows]
     widths = [min(48, max(3, max(len(line) for row in cells for line in row[col].split('\n'))))
               for col in range(len(cells[0]))]
     result = []
@@ -140,5 +150,5 @@ def text_table(rows):
 def render_text(text):
     return '\n\n'.join(text_table(block.rows) if block.kind == 'table' else
                          '-' * 40 if block.kind == 'rule' else
-                         '  ' * block.indent + block.prefix + plain(block.runs)
+                         '  ' * block.indent + block.prefix + text_runs(block.runs)
                          for block in parse_protocol(text))

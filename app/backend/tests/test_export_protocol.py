@@ -2,6 +2,8 @@ from io import BytesIO
 
 from docx import Document
 from fastapi.testclient import TestClient
+import pdfplumber
+import pytest
 
 import main
 from export_protocol import parse_summary_sections
@@ -49,6 +51,34 @@ def test_parse_summary_sections_extracts_professional_minutes_fields():
     assert sections["decisions"] == ["Der Haushalt wurde empfohlen."]
     assert sections["votes"] == ["Einstimmig."]
     assert sections["action_items"] == ["Die Verwaltung legt Zahlen nach."]
+
+
+@pytest.mark.parametrize("fmt", ["txt", "docx", "pdf"])
+def test_export_preserves_minus_signs_and_removes_only_real_bullets(fmt):
+    payload = {**EXPORT_PAYLOAD, "format": fmt,
+               "summaries": {"0": "Diskussion:\n-500 €\n- -500 €\n- Beratung"}}
+    response = TestClient(main.app).post("/api/export", json=payload)
+    assert response.status_code == 200
+    if fmt == "txt":
+        content = response.text
+        assert "- - Beratung" not in content
+    elif fmt == "docx":
+        content = "\n".join(p.text for p in Document(BytesIO(response.content)).paragraphs)
+    else:
+        with pdfplumber.open(BytesIO(response.content)) as pdf:
+            content = "\n".join(page.extract_text() or "" for page in pdf.pages)
+    assert content.count("-500") == 2
+    assert "Beratung" in content
+
+
+@pytest.mark.parametrize("fmt", ["txt", "docx", "pdf"])
+@pytest.mark.parametrize("tops", [["", "B"], ["A", " \t", "B"]])
+def test_export_refuses_to_shift_positional_data_across_empty_titles(fmt, tops):
+    payload = {**EXPORT_PAYLOAD, "format": fmt, "tops": tops,
+               "summary_reviews": {"0": {"review_warnings": [{"message": "Nur für A"}]}}}
+    response = TestClient(main.app).post("/api/export", json=payload)
+    assert response.status_code == 400
+    assert "TOP" in response.json()["detail"]
 
 
 def test_txt_export_contains_metadata_agenda_sections_and_appendix():
