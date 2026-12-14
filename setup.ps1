@@ -10,7 +10,7 @@
 #   .\setup.ps1 status    # Status anzeigen
 #   .\setup.ps1 restart   # Anwendung neu starten
 #   .\setup.ps1 logs      # Live-Logs anzeigen
-#   .\setup.ps1 cleanup   # Alle Daten loeschen und neu starten
+#   .\setup.ps1 cleanup   # Docker-Volumes inkl. Sitzungsdatenbank entfernen
 #   .\setup.ps1 help      # Hilfe anzeigen
 #
 
@@ -21,36 +21,11 @@ param(
 
 $ErrorActionPreference = "Continue"
 
-# Docker images. Defaults keep the established deployment path; set
-# PROTOKOLL_IMAGE_TAG=v1.2.3 to pin application images to a release tag.
-$IMAGE_BASE = "ghcr.io/aihpi/pilotproject-protokollierungsassistenz"
-$PROTOKOLL_IMAGE_TAG = $env:PROTOKOLL_IMAGE_TAG
-$USER_FRONTEND_IMAGE = $env:FRONTEND_IMAGE
-$USER_BACKEND_IMAGE = $env:BACKEND_IMAGE
-$USER_BACKEND_GPU_IMAGE = $env:BACKEND_GPU_IMAGE
-$PROTOKOLL_BUILD_LOCAL = if ($env:PROTOKOLL_BUILD_LOCAL) { $env:PROTOKOLL_BUILD_LOCAL } else { "auto" }
-$PROTOKOLL_PRECACHE_MODELS = if ($env:PROTOKOLL_PRECACHE_MODELS) { $env:PROTOKOLL_PRECACHE_MODELS } else { "0" }
-$PROTOKOLL_BUILD_NO_CACHE = if ($env:PROTOKOLL_BUILD_NO_CACHE) { $env:PROTOKOLL_BUILD_NO_CACHE } else { "false" }
-$script:PROTOKOLL_PULL_POLICY = if ($env:PROTOKOLL_PULL_POLICY) { $env:PROTOKOLL_PULL_POLICY } else { "missing" }
-
-if ($PROTOKOLL_IMAGE_TAG) {
-    $FRONTEND_IMAGE = if ($env:FRONTEND_IMAGE) { $env:FRONTEND_IMAGE } else { "${IMAGE_BASE}/frontend:${PROTOKOLL_IMAGE_TAG}" }
-    $BACKEND_CPU_IMAGE = if ($env:BACKEND_IMAGE) { $env:BACKEND_IMAGE } else { "${IMAGE_BASE}/backend:${PROTOKOLL_IMAGE_TAG}" }
-    $BACKEND_GPU_IMAGE = if ($env:BACKEND_GPU_IMAGE) { $env:BACKEND_GPU_IMAGE } else { "${IMAGE_BASE}/backend:${PROTOKOLL_IMAGE_TAG}-gpu" }
-} else {
-    $FRONTEND_IMAGE = if ($env:FRONTEND_IMAGE) { $env:FRONTEND_IMAGE } else { "${IMAGE_BASE}/frontend:latest" }
-    $BACKEND_CPU_IMAGE = if ($env:BACKEND_IMAGE) { $env:BACKEND_IMAGE } else { "${IMAGE_BASE}/backend:cpu-latest" }
-    $BACKEND_GPU_IMAGE = if ($env:BACKEND_GPU_IMAGE) { $env:BACKEND_GPU_IMAGE } else { "${IMAGE_BASE}/backend:gpu-latest" }
-}
-
+# App images are selected only for a local build. Start preserves existing containers.
 $LLAMA_IMAGE_TAG = if ($env:LLAMA_IMAGE_TAG) { $env:LLAMA_IMAGE_TAG } else { "b11429" }
 $LLAMA_IMAGE = if ($env:LLAMA_IMAGE) { $env:LLAMA_IMAGE } else { "ghcr.io/ggml-org/llama.cpp:server-${LLAMA_IMAGE_TAG}" }
-$LLAMA_MODEL = if ($env:LLM_MODEL) { $env:LLM_MODEL } else { "gemma-4-31b" }
 $GEMMA_CONVERTER_IMAGE = "gremienpilot-gemma-converter:python3.12-b11429"
 
-$env:FRONTEND_IMAGE = $FRONTEND_IMAGE
-$env:BACKEND_IMAGE = $BACKEND_CPU_IMAGE
-$env:BACKEND_GPU_IMAGE = $BACKEND_GPU_IMAGE
 # Let Compose honor LLAMA_IMAGE in .env. Export only an explicit shell tag;
 # an existing shell LLAMA_IMAGE already has precedence and stays unchanged.
 if ($env:LLAMA_IMAGE_TAG) { $env:LLAMA_IMAGE = $LLAMA_IMAGE }
@@ -63,7 +38,6 @@ $PORT_LLM = 8080
 # Global state
 $script:USE_GPU = $false
 $script:MissingItems = @()
-$script:BUILD_LOCAL_IMAGES = $false
 
 # Print colored messages (German)
 function Write-Info { Write-Host "[INFO] " -ForegroundColor Blue -NoNewline; Write-Host $args }
@@ -78,8 +52,8 @@ Set-Location $ScriptDir
 # ZIP installations and linked worktrees lack a standalone Git directory in the mount.
 if (-not (Test-Path -LiteralPath '.git' -PathType Container)) { $env:UPDATES_ENABLED = 'false' }
 
-function Get-ConfiguredPort {
-    param([string]$Name, [int]$Default)
+function Get-ConfiguredValue {
+    param([string]$Name, [string]$Default)
     $value = [Environment]::GetEnvironmentVariable($Name)
     $path = Join-Path $ScriptDir '.env'
     if (-not $value -and (Test-Path -LiteralPath $path)) {
@@ -90,6 +64,12 @@ function Get-ConfiguredPort {
         }
     }
     if (-not $value) { return $Default }
+    return $value
+}
+
+function Get-ConfiguredPort {
+    param([string]$Name, [int]$Default)
+    $value = Get-ConfiguredValue $Name $Default
     $number = 0
     if (-not [int]::TryParse($value, [ref]$number) -or $number -lt 1 -or $number -gt 65535) {
         throw "Ungueltiger Port: $Name"
@@ -99,15 +79,16 @@ function Get-ConfiguredPort {
 $PORT_FRONTEND = Get-ConfiguredPort 'FRONTEND_PORT' 3000
 $PORT_BACKEND = Get-ConfiguredPort 'BACKEND_PORT' 8010
 $PORT_LLM = Get-ConfiguredPort 'LLAMA_PORT' 8080
+$FRONTEND_HOST = Get-ConfiguredValue 'FRONTEND_BIND_ADDRESS' '127.0.0.1'
+if ($FRONTEND_HOST -eq '0.0.0.0') { $FRONTEND_HOST = '127.0.0.1' }
+if ($FRONTEND_HOST -notmatch '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$') {
+    Write-Err 'FRONTEND_BIND_ADDRESS muss eine IPv4-Adresse sein.'
+    exit 1
+}
 
 function Test-Truthy {
     param([string]$Value)
     return $Value -match "^(1|true|yes|ja|on)$"
-}
-
-function Test-Falsy {
-    param([string]$Value)
-    return $Value -match "^(0|false|no|nein|off)$"
 }
 
 function Initialize-Configuration {
@@ -123,25 +104,6 @@ function Initialize-Configuration {
         Write-Err ".env konnte nicht angelegt werden: $_"
         return $false
     }
-}
-
-$hasLocalDockerfiles = (Test-Path "app\backend\Dockerfile") -and (Test-Path "app\frontend\Dockerfile")
-$explicitApplicationImage =
-    $USER_FRONTEND_IMAGE -or $USER_BACKEND_IMAGE -or $USER_BACKEND_GPU_IMAGE -or $PROTOKOLL_IMAGE_TAG
-
-if (Test-Truthy $PROTOKOLL_BUILD_LOCAL) {
-    $script:BUILD_LOCAL_IMAGES = $true
-} elseif ((-not (Test-Falsy $PROTOKOLL_BUILD_LOCAL)) -and $PROTOKOLL_BUILD_LOCAL.ToLower() -eq "auto") {
-    $script:BUILD_LOCAL_IMAGES = $hasLocalDockerfiles -and (-not $explicitApplicationImage)
-}
-
-if ($script:BUILD_LOCAL_IMAGES) {
-    $FRONTEND_IMAGE = "gremienpilot-frontend:gemma4-lora"
-    $BACKEND_CPU_IMAGE = "gremienpilot-backend:gemma4-lora"
-    $BACKEND_GPU_IMAGE = "gremienpilot-backend:gpu-gemma4-lora"
-    $env:FRONTEND_IMAGE = $FRONTEND_IMAGE
-    $env:BACKEND_IMAGE = $BACKEND_CPU_IMAGE
-    $env:BACKEND_GPU_IMAGE = $BACKEND_GPU_IMAGE
 }
 
 #######################################
@@ -164,16 +126,15 @@ function Show-Help {
     Write-Host "  status     Status der Dienste anzeigen"
     Write-Host "  restart    Anwendung neu starten"
     Write-Host "  logs       Live-Logs anzeigen (Strg+C zum Beenden)"
-    Write-Host "  cleanup    Alle Daten loeschen und neu starten"
+    Write-Host "  cleanup    Docker-Volumes inkl. Sitzungsdatenbank entfernen"
     Write-Host "  help       Diese Hilfe anzeigen"
     Write-Host ""
     Write-Host "Optionale Umgebungsvariablen:"
-    Write-Host "  PROTOKOLL_IMAGE_TAG=v1.2.3       Stabile App-Images verwenden"
-    Write-Host "  PROTOKOLL_BUILD_LOCAL=auto       Lokale Repo-Images bauen: auto, true, false"
+    Write-Host "  PROTOKOLL_BUILD_LOCAL=auto       Lokaler Build: auto oder true"
     Write-Host "  PROTOKOLL_BUILD_NO_CACHE=true    Lokalen Docker-Build ohne Cache ausfuehren"
     Write-Host "  PROTOKOLL_PRECACHE_MODELS=0      Modelle beim lokalen Build vorladen: 0 oder 1"
-    Write-Host "  PROTOKOLL_PULL_POLICY=missing    Pull-Verhalten: missing, always, never"
-    Write-Host "  FRONTEND_IMAGE/BACKEND_IMAGE/... Vollstaendige Image-Referenzen setzen"
+    Write-Host "  PROTOKOLL_PULL_POLICY=missing    Fehlende Laufzeit-Images laden"
+    Write-Host "  Fuer eigene Images, Tags und andere Pull-Regeln Docker Compose direkt verwenden."
     Write-Host ""
     Write-Host "Beispiele:"
     Write-Host "  .\setup.ps1 build     # Nach Code-Aenderungen neu bauen"
@@ -188,25 +149,49 @@ function Show-Help {
 # Use the local image names produced by this repository
 #######################################
 function Set-LocalApplicationImages {
-    $script:BUILD_LOCAL_IMAGES = $true
-    $script:PROTOKOLL_PULL_POLICY = "missing"
+    $buildLocal = Get-ConfiguredValue 'PROTOKOLL_BUILD_LOCAL' 'auto'
+    if (($buildLocal -ne 'auto' -and -not (Test-Truthy $buildLocal)) -or
+        (Get-ConfiguredValue 'PROTOKOLL_PULL_POLICY' 'missing') -ne 'missing') {
+        Write-Err "Setup baut lokal (auto/true, Pull-Regel missing). Fuer andere Regeln Docker Compose direkt verwenden."
+        return $false
+    }
+    foreach ($option in @('PROTOKOLL_IMAGE_TAG', 'FRONTEND_IMAGE', 'BACKEND_IMAGE', 'BACKEND_GPU_IMAGE')) {
+        if (Get-ConfiguredValue $option) {
+            Write-Err "$option wird von setup build nicht unterstuetzt. Docker Compose direkt verwenden."
+            return $false
+        }
+    }
+    $script:PROTOKOLL_BUILD_NO_CACHE = Get-ConfiguredValue 'PROTOKOLL_BUILD_NO_CACHE' 'false'
+    $script:PROTOKOLL_PRECACHE_MODELS = Get-ConfiguredValue 'PROTOKOLL_PRECACHE_MODELS' '0'
+    if ($script:PROTOKOLL_PRECACHE_MODELS -notin @('0', '1')) {
+        Write-Err 'PROTOKOLL_PRECACHE_MODELS muss 0 oder 1 sein.'
+        return $false
+    }
+    if ($script:PROTOKOLL_PRECACHE_MODELS -eq '1' -and -not (Get-ConfiguredValue 'HF_TOKEN')) {
+        Write-Err 'Zum Vorladen HF_TOKEN in .env oder der Umgebung setzen.'
+        return $false
+    }
     $script:FRONTEND_IMAGE = "gremienpilot-frontend:gemma4-lora"
     $script:BACKEND_CPU_IMAGE = "gremienpilot-backend:gemma4-lora"
     $script:BACKEND_GPU_IMAGE = "gremienpilot-backend:gpu-gemma4-lora"
-    $env:FRONTEND_IMAGE = $script:FRONTEND_IMAGE
-    $env:BACKEND_IMAGE = $script:BACKEND_CPU_IMAGE
-    $env:BACKEND_GPU_IMAGE = $script:BACKEND_GPU_IMAGE
+    return $true
 }
 
 function Get-ProjectVolumeName {
     param([string]$Suffix)
     # Compose normalizes project names and may override them via .env or name:.
     # Use its resolved volume name rather than the directory's spelling.
-    $configJson = docker compose config --format json 2>$null | Out-String
+    $files = @()
+    if ($script:USE_GPU) { $files = @('-f','docker-compose.yml','-f','docker-compose.gpu.yml') }
+    $configJson = docker compose @files config --format json 2>$null | Out-String
     if ($LASTEXITCODE -ne 0) { return $null }
     try {
         $config = $configJson | ConvertFrom-Json -ErrorAction Stop
-        return $config.volumes.$Suffix.name
+        $volume = $config.volumes.$Suffix
+        if ($volume.external -or $volume.name -notmatch '^[a-z0-9][a-z0-9_.-]*$') { return $null }
+        $owners = @($config.volumes.PSObject.Properties | Where-Object { $_.Value.name -eq $volume.name })
+        if ($owners.Count -eq 1) { return $volume.name }
+        return $null
     } catch {
         return $null
     }
@@ -319,7 +304,18 @@ function Invoke-BuildLocalImages {
     Write-Info "Baue Backend-Image: $backendTag"
     # Keep Docker output visible but out of this function's Boolean return value.
     # Otherwise output plus $false becomes a truthy array in the caller.
-    docker build @buildArgs --build-arg "PRECACHE_MODELS=$PROTOKOLL_PRECACHE_MODELS" -f $backendDockerfile -t $backendTag ".\app\backend" 2>&1 | Out-Host
+    $previousToken = $env:HF_TOKEN
+    $backendArgs = @()
+    try {
+        if ($PROTOKOLL_PRECACHE_MODELS -eq "1") {
+            $env:HF_TOKEN = Get-ConfiguredValue 'HF_TOKEN'
+            if (-not $env:HF_TOKEN) { Write-Err "HF_TOKEN fehlt."; return $false }
+            $backendArgs = @('--secret','id=hf_token,env=HF_TOKEN')
+        }
+        docker build @buildArgs @backendArgs --build-arg "PRECACHE_MODELS=$PROTOKOLL_PRECACHE_MODELS" -f $backendDockerfile -t $backendTag ".\app\backend" 2>&1 | Out-Host
+    } finally {
+        $env:HF_TOKEN = $previousToken
+    }
     if ($LASTEXITCODE -ne 0) {
         Write-Err "Backend-Image konnte nicht gebaut werden."
         return $false
@@ -334,43 +330,6 @@ function Invoke-BuildLocalImages {
 
     Write-Success "Lokale Docker-Images wurden gebaut"
     return $true
-}
-
-#######################################
-# Pull images according to policy
-#######################################
-function Invoke-PullImages {
-    switch ($script:PROTOKOLL_PULL_POLICY.ToLower()) {
-        "always" {
-            Write-Info "Pruefe auf Aktualisierungen (Pull-Policy: always)..."
-        }
-        "missing" {
-            if ($script:MissingItems.Count -eq 0) {
-                Write-Info "Lokale Images vorhanden; ueberspringe Pull (PROTOKOLL_PULL_POLICY=missing)."
-                return
-            }
-            Write-Info "Lade fehlende Images (Pull-Policy: missing)..."
-        }
-        "never" {
-            Write-Info "Ueberspringe Image-Pull (PROTOKOLL_PULL_POLICY=never)."
-            return
-        }
-        default {
-            Write-Warn "Unbekannte PROTOKOLL_PULL_POLICY '$script:PROTOKOLL_PULL_POLICY'; verwende 'missing'."
-            if ($script:MissingItems.Count -eq 0) {
-                return
-            }
-        }
-    }
-
-    if ($script:USE_GPU) {
-        docker compose -f docker-compose.yml -f docker-compose.gpu.yml pull 2>&1 | Out-Null
-    } else {
-        docker compose pull 2>&1 | Out-Null
-    }
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "Konnte Images nicht aktualisieren - verwende lokale Images"
-    }
 }
 
 #######################################
@@ -423,8 +382,24 @@ function Test-ImageExists {
 # Check if llama.cpp model is downloaded
 #######################################
 function Test-GemmaModelExists {
-    $manifest = Get-Item -LiteralPath (Join-Path $ScriptDir 'data/gemma4/checksums.sha256') -ErrorAction SilentlyContinue
-    return ($null -ne $manifest -and -not $manifest.PSIsContainer -and $manifest.Length -gt 0)
+    $dir = Join-Path $ScriptDir 'data/gemma4'
+    try {
+        $manifest = Get-Content -LiteralPath (Join-Path $dir 'manifest.json') -Raw -ErrorAction Stop
+        if (-not $manifest.Contains('"153460cf9a7c566df4a809a2f454c7b854c2405c"')) { return $false }
+        $checksums = @(Get-Content -LiteralPath (Join-Path $dir 'checksums.sha256') -ErrorAction Stop)
+        if ($checksums.Count -ne 3 -or $checksums -cnotcontains '38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84  weights/gemma-4-31B-it-Q4_K_M.gguf') {
+            return $false
+        }
+        foreach ($file in @('weights/gemma-4-31B-it-Q4_K_M.gguf','weights/mmproj-F16.gguf','gemma-4-31b-protokoll-f16.gguf')) {
+            $item = Get-Item -LiteralPath (Join-Path $dir $file) -ErrorAction Stop
+            if ($item.PSIsContainer -or $item.Length -eq 0) { return $false }
+            $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+            if ($checksums -cnotcontains "$hash  $file") { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
 }
 
 function Build-GemmaConverter {
@@ -487,7 +462,7 @@ function Test-DiskSpace {
         $script:MissingItems += "llama.cpp-Image (~2GB)"
     }
 
-    if (-not (Test-GemmaModelExists)) {
+    if (-not $script:GemmaValid) {
         if (-not (Test-ImageExists $GEMMA_CONVERTER_IMAGE)) {
             $requiredGB += 3
             $script:MissingItems += "Python-/Gemma-Konverter-Image (~3GB)"
@@ -623,7 +598,7 @@ function Test-Ports {
             # Check if it's our own Docker container
             $isOurContainer = $false
             $composePs = docker compose ps 2>&1
-            if ($composePs -match "0.0.0.0:${port}->") {
+            if ($composePs -match ":${port}->") {
                 $isOurContainer = $true
             }
 
@@ -667,103 +642,6 @@ function Test-Ports {
         Write-Host "Bitte beenden Sie die konfliktierenden Prozesse manuell im Task-Manager."
         return $false
     }
-}
-
-#######################################
-# Check for existing installation
-#######################################
-function Test-ExistingInstallation {
-    # Check if docker compose containers exist
-    $containers = docker compose ps -q 2>&1
-
-    if (-not $containers -or $containers.Count -eq 0) {
-        return $true  # No existing installation, continue
-    }
-
-    # Check container states
-    $runningContainers = docker compose ps --status running -q 2>&1
-    $runningCount = if ($runningContainers) { @($runningContainers).Count } else { 0 }
-
-    $composePs = docker compose ps 2>&1
-    $unhealthyCount = ($composePs | Select-String "unhealthy").Count
-
-    $exitedContainers = docker compose ps --status exited -q 2>&1
-    $exitedCount = if ($exitedContainers) { @($exitedContainers).Count } else { 0 }
-
-    # All healthy and running
-    if ($runningCount -ge 3 -and $unhealthyCount -eq 0) {
-        Write-Host ""
-        Write-Host "Die Anwendung laeuft bereits!" -ForegroundColor Green
-        Write-Host ""
-        Write-Host "  Frontend: http://localhost:$PORT_FRONTEND"
-        Write-Host ""
-        Write-Host "Optionen:"
-        Write-Host "  1. Browser oeffnen"
-        Write-Host "  2. Anwendung neu starten"
-        Write-Host "  3. Anwendung stoppen"
-        Write-Host "  4. Status anzeigen"
-        Write-Host "  5. Nichts tun (beenden)"
-        Write-Host ""
-        $choice = Read-Host "Ihre Wahl (1/2/3/4/5)"
-
-        switch ($choice) {
-            "1" {
-                Start-Process "http://localhost:$PORT_FRONTEND"
-                exit 0
-            }
-            "2" {
-                Invoke-Restart
-                exit 0
-            }
-            "3" {
-                Invoke-Stop
-                exit 0
-            }
-            "4" {
-                Show-Status
-                exit 0
-            }
-            default {
-                exit 0
-            }
-        }
-    }
-
-    # Some containers exist but not all healthy - partial/failed installation
-    if ($exitedCount -gt 0 -or $unhealthyCount -gt 0 -or $runningCount -lt 3) {
-        Write-Host ""
-        Write-Warn "Es wurde eine unvollstaendige Installation gefunden!"
-        Write-Host ""
-        Write-Host "Container-Status:"
-        docker compose ps 2>&1 | Select-Object -First 10
-        Write-Host ""
-        Write-Host "Optionen:"
-        Write-Host "  1. Aufraeumen und neu starten (empfohlen)"
-        Write-Host "  2. Versuchen, bestehende Container zu reparieren"
-        Write-Host "  3. Abbrechen"
-        Write-Host ""
-        $choice = Read-Host "Ihre Wahl (1/2/3)"
-
-        switch ($choice) {
-            "1" {
-                Write-Info "Raeume bestehende Container auf..."
-                docker compose down --remove-orphans 2>&1 | Out-Null
-                Write-Success "Aufgeraeumt. Starte neu..."
-                return $true  # Continue with fresh setup
-            }
-            "2" {
-                Write-Info "Versuche Container zu reparieren..."
-                docker compose up -d 2>&1 | Out-Null
-                Wait-ForServices
-                exit 0
-            }
-            default {
-                exit 0
-            }
-        }
-    }
-
-    return $true
 }
 
 #######################################
@@ -859,9 +737,12 @@ function Wait-ForServices {
 
     while ($MaxWaitSeconds -eq 0 -or $timer.Elapsed.TotalSeconds -lt $MaxWaitSeconds) {
         try {
-            $response = Invoke-WebRequest -Uri "http://localhost:$PORT_BACKEND/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction SilentlyContinue
+            $response = Invoke-WebRequest -Uri "http://127.0.0.1:$PORT_BACKEND/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction SilentlyContinue
             $modelResponse = Invoke-WebRequest -Uri "http://127.0.0.1:$PORT_LLM/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction SilentlyContinue
-            if ($response.StatusCode -eq 200 -and $modelResponse.StatusCode -eq 200) {
+            $web = Invoke-WebRequest -Uri "http://${FRONTEND_HOST}:$PORT_FRONTEND/" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+            $api = Invoke-WebRequest -Uri "http://${FRONTEND_HOST}:$PORT_FRONTEND/api/llm/diagnostics" -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+            if ($response.StatusCode -eq 200 -and $modelResponse.StatusCode -eq 200 -and
+                $web.StatusCode -eq 200 -and $api.StatusCode -eq 200) {
                 $ready = $true
                 break
             }
@@ -894,7 +775,7 @@ function Wait-ForServices {
     Write-Host ""
     Write-Success "Anwendung ist bereit!"
     Show-SuccessMessage
-    Start-Process "http://localhost:$PORT_FRONTEND"
+    Start-Process "http://${FRONTEND_HOST}:$PORT_FRONTEND"
     return $true
 }
 
@@ -959,7 +840,7 @@ function Show-SuccessMessage {
     Write-Host "==============================================" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Oeffnen Sie Ihren Browser:"
-    Write-Host "  http://localhost:$PORT_FRONTEND" -ForegroundColor Green
+    Write-Host "  http://${FRONTEND_HOST}:$PORT_FRONTEND" -ForegroundColor Green
     Write-Host ""
     Write-Host "Nuetzliche Befehle:"
     Write-Host "  .\setup.ps1 stop      Anwendung stoppen"
@@ -979,93 +860,54 @@ function Invoke-Build {
     Write-Host "==============================================" -ForegroundColor Cyan
     Write-Host ""
 
-    Set-LocalApplicationImages
-    if (-not $env:PROTOKOLL_PRECACHE_MODELS) {
-        $script:PROTOKOLL_PRECACHE_MODELS = "0"
-    }
-
-    # Pre-flight checks
-    if (-not (Test-Docker)) {
-        Read-Host "Druecken Sie Enter zum Beenden"
-        exit 1
-    }
-
+    if (-not (Test-Docker)) { exit 1 }
     if (-not (Initialize-Configuration)) { exit 1 }
-
-    if (-not (Test-DiskSpace)) {
-        Read-Host "Druecken Sie Enter zum Beenden"
-        exit 1
-    }
-
-    # Resolve converter dependencies before stopping an existing installation.
-    if (-not (Test-GemmaModelExists)) {
-        if (-not (Build-GemmaConverter)) { exit 1 }
-    }
-    if (-not (Remove-ExistingContainersForRebuild)) { exit 1 }
-
+    if (-not (Set-LocalApplicationImages)) { exit 1 }
+    Write-Info "Pruefe Gemma-Dateien und Revision. Die Pruefung kann mehrere Minuten dauern."
+    $script:GemmaValid = Test-GemmaModelExists
+    if (-not (Test-DiskSpace)) { exit 1 }
     Test-RAM | Out-Null
+    Test-GPU | Out-Host
 
-    if (-not (Test-Ports)) {
-        Read-Host "Druecken Sie Enter zum Beenden"
+    $files = @()
+    $expectedBackend = $BACKEND_CPU_IMAGE
+    if ($script:USE_GPU) {
+        $files = @('-f','docker-compose.yml','-f','docker-compose.gpu.yml')
+        $expectedBackend = $BACKEND_GPU_IMAGE
+    }
+    $images = @(docker compose @files config --images)
+    if ($LASTEXITCODE -ne 0 -or $images -cnotcontains $expectedBackend -or $images -cnotcontains $FRONTEND_IMAGE) {
+        Write-Err "Die Compose-Images stimmen nicht mit den lokalen Build-Namen ueberein."
         exit 1
     }
 
-    Test-GPU
-    Write-Info "Gemma Q4_K_M: CPU 0 / GPU 12 Layer (ohne Override); lange CPU-Zeitlimits aktiv. Bestehende .env-Werte bleiben erhalten."
-
-    if (-not (Confirm-ModelCacheHandling)) {
-        Read-Host "Druecken Sie Enter zum Beenden"
-        exit 1
-    }
-
-    # Create uploads directory
-    New-Item -ItemType Directory -Force -Path "uploads" | Out-Null
-
-    if (-not (Test-GemmaModelExists)) {
-        if (-not (Initialize-GemmaAssets)) { exit 1 }
-    }
-
-    # Start the application
-    Write-Host ""
-    Write-Info "Baue und starte die Anwendung..."
-
-    if ($script:MissingItems.Count -gt 0) {
-        Write-Host "Downloads koennen einige Minuten dauern."
-    }
-    Write-Host ""
-
-    if ($script:BUILD_LOCAL_IMAGES) {
-        if (-not (Invoke-BuildLocalImages)) {
-            Read-Host "Druecken Sie Enter zum Beenden"
+    if (-not $script:GemmaValid) {
+        $active = docker compose @files ps -q llama
+        if ($LASTEXITCODE -ne 0) { exit 1 }
+        if ($active) {
+            Write-Err "Modellsatz fehlt oder ist ungueltig. Nach Ende laufender Jobs setup stop und danach setup build ausfuehren."
             exit 1
         }
-        Write-Info "Pruefe Runtime-Image fuer llama.cpp..."
-        docker compose pull llama 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warn "Konnte llama.cpp-Image nicht aktualisieren. Docker versucht es beim Start erneut."
+        if (-not (Build-GemmaConverter)) { exit 1 }
+        if (-not (Initialize-GemmaAssets)) { exit 1 }
+        if (-not (Test-GemmaModelExists)) {
+            Write-Err "Gemma-Pruefung nach Vorbereitung fehlgeschlagen."
+            exit 1
         }
-    } else {
-        Invoke-PullImages
-    }
-    Write-Host ""
-
-    if ($script:USE_GPU) {
-        Write-Info "Starte im GPU-Modus..."
-        docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --force-recreate
-    } else {
-        Write-Info "Starte im CPU-Modus..."
-        docker compose up -d --force-recreate
     }
 
+    New-Item -ItemType Directory -Force -Path "uploads" -ErrorAction Stop | Out-Null
+    if (-not (Invoke-BuildLocalImages)) { exit 1 }
+    if (-not (Remove-ExistingContainersForRebuild)) { exit 1 }
+    if (-not (Test-Ports)) { exit 1 }
+    if (-not (Confirm-ModelCacheHandling)) { exit 1 }
+    Write-Info "Starte Anwendung mit $expectedBackend und $FRONTEND_IMAGE..."
+    docker compose @files up -d --force-recreate --pull missing 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) {
         Write-Err "Container konnten nicht gestartet werden."
         exit 1
     }
-
-    $success = Wait-ForServices
-
-    Write-Host ""
-    Read-Host "Druecken Sie Enter zum Schliessen"
+    if (-not (Wait-ForServices)) { exit 1 }
 }
 
 #######################################
@@ -1091,17 +933,17 @@ function Invoke-Start {
     if (-not $containers -or $containers.Count -eq 0) {
         Write-Info "Erste Installation: Konfiguration anlegen, Images bauen und Modelle laden."
         Invoke-Build
-        return
+        return $true
     }
 
     Write-Info "Starte vorhandene Container ohne Neubau..."
-    docker compose start
+    docker compose start 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) {
         Write-Err "Container konnten nicht gestartet werden."
         exit 1
     }
 
-    Wait-ForServices | Out-Null
+    return (Wait-ForServices)
 }
 
 #######################################
@@ -1160,7 +1002,7 @@ function Show-Status {
 
     # Check health
     try {
-        $response = Invoke-WebRequest -Uri "http://localhost:$PORT_BACKEND/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction SilentlyContinue
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$PORT_BACKEND/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction SilentlyContinue
         if ($response.StatusCode -eq 200) {
             Write-Host "Backend: Erreichbar" -ForegroundColor Green
         } else {
@@ -1171,7 +1013,7 @@ function Show-Status {
     }
 
     try {
-        $response = Invoke-WebRequest -Uri "http://localhost:$PORT_FRONTEND" -UseBasicParsing -TimeoutSec 2 -ErrorAction SilentlyContinue
+        $response = Invoke-WebRequest -Uri "http://${FRONTEND_HOST}:$PORT_FRONTEND" -UseBasicParsing -TimeoutSec 2 -ErrorAction SilentlyContinue
         Write-Host "Frontend: Erreichbar" -ForegroundColor Green
     } catch {
         Write-Host "Frontend: Nicht erreichbar" -ForegroundColor Red
@@ -1185,7 +1027,7 @@ function Show-Status {
     }
 
     Write-Host ""
-    Write-Host "URL: http://localhost:$PORT_FRONTEND"
+    Write-Host "URL: http://${FRONTEND_HOST}:$PORT_FRONTEND"
     Write-Host ""
 }
 
@@ -1196,12 +1038,8 @@ function Invoke-Restart {
     Write-Host ""
     Write-Info "Starte die Anwendung neu..."
     docker compose restart
-    Write-Success "Anwendung neu gestartet"
-    Write-Host ""
-
-    # Brief wait and check
-    Start-Sleep -Seconds 3
-    Show-Status
+    if ($LASTEXITCODE -ne 0) { Write-Err "Neustart fehlgeschlagen."; exit 1 }
+    if (-not (Wait-ForServices)) { exit 1 }
 }
 
 #######################################
@@ -1219,12 +1057,12 @@ function Show-Logs {
 #######################################
 function Invoke-Cleanup {
     Write-Host ""
-    Write-Warn "ACHTUNG: Dies loescht alle Anwendungsdaten!"
+    Write-Warn "ACHTUNG: Dies loescht die Sitzungsdatenbank unwiderruflich!"
     Write-Host ""
     Write-Host "Folgendes wird entfernt:"
-    Write-Host "  - Alle Docker-Container"
-    Write-Host "  - Alle Volumes (inkl. heruntergeladener Modelle)"
-    Write-Host "  - Hochgeladene Dateien bleiben erhalten (uploads/)"
+    Write-Host "  - Container und Volumes des Projekts, inklusive Modell-Caches"
+    Write-Host "  - backend_state: Datenbank mit Sitzungen, Jobs und Sprecherprofilen!"
+    Write-Host "Vorher sichern. uploads/ und data/ bleiben auf dem Host erhalten."
     Write-Host ""
     $response = Read-Host "Sind Sie sicher? (j/N)"
 
@@ -1234,7 +1072,8 @@ function Invoke-Cleanup {
     }
 
     Write-Info "Raeume auf..."
-    docker compose down -v --remove-orphans 2>&1 | Out-Null
+    docker compose down -v --remove-orphans 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { Write-Err "Aufraeumen fehlgeschlagen."; exit 1 }
     Write-Success "Aufraeumen abgeschlossen"
     Write-Host ""
 
@@ -1253,10 +1092,10 @@ switch ($Command.ToLower()) {
         Invoke-Build
     }
     "start" {
-        Invoke-Start
+        if (-not (Invoke-Start)) { exit 1 }
     }
     "" {
-        Invoke-Start
+        if (-not (Invoke-Start)) { exit 1 }
     }
     "stop" {
         Invoke-Stop

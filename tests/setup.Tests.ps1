@@ -11,7 +11,7 @@ if ($parseErrors.Count) { throw ($parseErrors | Out-String) }
 # Load only the functions under test, without executing the setup entrypoint.
 foreach ($name in @("Test-Truthy", "Invoke-BuildLocalImages", "Remove-ExistingContainersForRebuild",
                     "Get-ProjectVolumeName", "Wait-ForServices", "Show-StartupProgress", "Show-FailureDiagnostics",
-                    "Initialize-Configuration", "Invoke-Start", "Get-ConfiguredPort",
+                    "Initialize-Configuration", "Invoke-Start", "Get-ConfiguredPort", "Get-ConfiguredValue",
                     "Confirm-ModelCacheHandling", "Test-VolumeExists")) {
     $definition = $ast.Find({ param($node)
         $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name

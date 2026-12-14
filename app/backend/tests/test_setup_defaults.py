@@ -32,10 +32,38 @@ def test_bash_creates_defaults_once_and_preserves_existing_settings(tmp_path):
 
 def test_bash_port_settings_follow_compose_precedence(tmp_path):
     (tmp_path/'.env').write_text("TEST_GEMMA_PORT='3001' # local port\n")
-    code = function('configured_port') + '\nconfigured_port TEST_GEMMA_PORT 3000'
+    code = function('configured_value') + '\n' + function('configured_port') + '\nconfigured_port TEST_GEMMA_PORT 3000'
     assert shell(code, tmp_path).stdout.strip() == '3001'
     code = "export TEST_GEMMA_PORT=3002\n" + code
     assert shell(code, tmp_path).stdout.strip() == '3002'
+
+
+@pytest.mark.parametrize("scenario", ["valid", "missing", "outdated", "empty", "wrong-bytes", "wrong-revision"])
+def test_gemma_check_before_container_removal(tmp_path, scenario):
+    import hashlib
+    names = ["weights/gemma-4-31B-it-Q4_K_M.gguf", "weights/mmproj-F16.gguf",
+             "gemma-4-31b-protokoll-f16.gguf"]
+    models = tmp_path / "data/gemma4"
+    (models / "weights").mkdir(parents=True)
+    digest = hashlib.sha256(b"asset").hexdigest()
+    for name in names:
+        (models / name).write_bytes(b"asset")
+    (models / "manifest.json").write_text('{"adapter": ["aihpi/gemma-4-31b-protokoll", '
+                                          '"153460cf9a7c566df4a809a2f454c7b854c2405c"]}')
+    if scenario == "missing":
+        (models / names[1]).unlink()
+    if scenario == "wrong-bytes":
+        (models / names[2]).write_bytes(b"other")
+    if scenario == "wrong-revision":
+        (models / "manifest.json").write_text('{"adapter": ["other"]}')
+    content = "".join(f"{digest}  {name}\n" for name in names)
+    if scenario == "outdated":
+        content = content.replace(digest, "1" * 64, 1)
+    (models / "checksums.sha256").write_text("" if scenario == "empty" else content)
+    code = function("gemma_model_exists").replace(
+        "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84", digest)
+    result = shell(code + "\ngemma_model_exists", tmp_path)
+    assert (result.returncode == 0) == (scenario == "valid"), result.stderr
 
 
 @pytest.mark.parametrize('valid_checksum', [True, False])

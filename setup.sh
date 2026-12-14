@@ -11,7 +11,7 @@
 # ./setup.sh status    # Status anzeigen
 # ./setup.sh restart   # Anwendung neu starten
 # ./setup.sh logs      # Live-Logs anzeigen
-# ./setup.sh cleanup   # Alle Daten loeschen und neu starten
+# ./setup.sh cleanup   # Docker-Volumes inkl. Sitzungsdatenbank entfernen
 # ./setup.sh help      # Hilfe anzeigen
 #
 
@@ -26,37 +26,13 @@ BLUE='\033[0;34m'
 CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
-# Docker images. Defaults keep the established deployment path; set
-# PROTOKOLL_IMAGE_TAG=v1.2.3 to pin application images to a release tag.
-IMAGE_BASE="ghcr.io/aihpi/pilotproject-protokollierungsassistenz"
-PROTOKOLL_IMAGE_TAG="${PROTOKOLL_IMAGE_TAG:-}"
-PROTOKOLL_PULL_POLICY="${PROTOKOLL_PULL_POLICY:-missing}" # missing|always|never
-USER_FRONTEND_IMAGE="${FRONTEND_IMAGE:-}"
-USER_BACKEND_IMAGE="${BACKEND_IMAGE:-}"
-USER_BACKEND_GPU_IMAGE="${BACKEND_GPU_IMAGE:-}"
-PROTOKOLL_BUILD_LOCAL="${PROTOKOLL_BUILD_LOCAL:-auto}" # auto|true|false
-PROTOKOLL_PRECACHE_MODELS="${PROTOKOLL_PRECACHE_MODELS:-0}"
-PROTOKOLL_BUILD_NO_CACHE="${PROTOKOLL_BUILD_NO_CACHE:-false}"
-
-if [ -n "$PROTOKOLL_IMAGE_TAG" ]; then
-    FRONTEND_IMAGE="${FRONTEND_IMAGE:-${IMAGE_BASE}/frontend:${PROTOKOLL_IMAGE_TAG}}"
-    BACKEND_CPU_IMAGE="${BACKEND_IMAGE:-${IMAGE_BASE}/backend:${PROTOKOLL_IMAGE_TAG}}"
-    BACKEND_GPU_IMAGE="${BACKEND_GPU_IMAGE:-${IMAGE_BASE}/backend:${PROTOKOLL_IMAGE_TAG}-gpu}"
-else
-    FRONTEND_IMAGE="${FRONTEND_IMAGE:-${IMAGE_BASE}/frontend:latest}"
-    BACKEND_CPU_IMAGE="${BACKEND_IMAGE:-${IMAGE_BASE}/backend:cpu-latest}"
-    BACKEND_GPU_IMAGE="${BACKEND_GPU_IMAGE:-${IMAGE_BASE}/backend:gpu-latest}"
-fi
-
-BACKEND_IMAGE="$BACKEND_CPU_IMAGE"
+# App images are selected only for a local build. Start preserves existing containers.
 LLAMA_IMAGE="${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-${LLAMA_IMAGE_TAG:-b11429}}"
-LLAMA_MODEL="${LLM_MODEL:-gemma-4-31b}"
 GEMMA_CONVERTER_IMAGE="gremienpilot-gemma-converter:python3.12-b11429"
 
 # Compose must still honor LLAMA_IMAGE from .env. A shell override remains
 # exported naturally; only an explicitly selected tag needs a new export.
 if [ -n "${LLAMA_IMAGE_TAG:-}" ]; then export LLAMA_IMAGE; fi
-export FRONTEND_IMAGE BACKEND_IMAGE BACKEND_GPU_IMAGE
 
 # Global state
 MISSING_ITEMS=()
@@ -79,14 +55,19 @@ cd "$SCRIPT_DIR"
 # ZIP installations and linked worktrees lack a standalone Git directory in the mount.
 if [ ! -d .git ]; then export UPDATES_ENABLED=false; fi
 
-configured_port() {
-    local name="$1" fallback="$2" value="${!1}" line
+configured_value() {
+    local name="$1" fallback="$2" value="${!1}"
     if [ -z "$value" ] && [ -f "$SCRIPT_DIR/.env" ]; then
         value=$(awk -v key="$name" '$0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
-            sub(/^[^=]*=/, ""); sub(/#.*/, ""); gsub(/[[:space:]\r\047\042]/, ""); found=$0
+            sub(/^[^=]*=/, ""); sub(/#.*/, ""); sub(/^[[:space:]\047\042]+/, ""); sub(/[[:space:]\047\042]+$/, ""); found=$0
         } END { print found }' "$SCRIPT_DIR/.env")
     fi
-    if [ -z "$value" ]; then printf '%s\n' "$fallback"; return; fi
+    printf '%s\n' "${value:-$fallback}"
+}
+
+configured_port() {
+    local name="$1" value
+    value=$(configured_value "$name" "$2")
     case "$value" in *[!0-9]*) echo "Ungueltiger Port: $name" >&2; return 1;; esac
     if [ "$value" -lt 1 ] || [ "$value" -gt 65535 ]; then
         echo "Ungueltiger Port: $name" >&2; return 1
@@ -96,6 +77,12 @@ configured_port() {
 PORT_FRONTEND=$(configured_port FRONTEND_PORT 3000) || exit 1
 PORT_BACKEND=$(configured_port BACKEND_PORT 8010) || exit 1
 PORT_LLM=$(configured_port LLAMA_PORT 8080) || exit 1
+FRONTEND_HOST=$(configured_value FRONTEND_BIND_ADDRESS 127.0.0.1)
+if [ "$FRONTEND_HOST" = "0.0.0.0" ]; then FRONTEND_HOST=127.0.0.1; fi
+if ! [[ "$FRONTEND_HOST" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    error "FRONTEND_BIND_ADDRESS muss eine IPv4-Adresse sein."
+    exit 1
+fi
 
 initialize_configuration() {
     # Never overwrite existing settings or secrets.
@@ -118,42 +105,6 @@ truthy() {
     esac
 }
 
-falsy() {
-    local value
-    value=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-    case "$value" in
-        0|false|no|nein|off) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
-BUILD_LOCAL_IMAGES=false
-HAS_LOCAL_DOCKERFILES=false
-if [ -f "app/backend/Dockerfile" ] && [ -f "app/frontend/Dockerfile" ]; then
-    HAS_LOCAL_DOCKERFILES=true
-fi
-
-EXPLICIT_APPLICATION_IMAGE=false
-if [ -n "$USER_FRONTEND_IMAGE" ] || [ -n "$USER_BACKEND_IMAGE" ] || [ -n "$USER_BACKEND_GPU_IMAGE" ] || [ -n "$PROTOKOLL_IMAGE_TAG" ]; then
-    EXPLICIT_APPLICATION_IMAGE=true
-fi
-
-if truthy "$PROTOKOLL_BUILD_LOCAL"; then
-    BUILD_LOCAL_IMAGES=true
-elif ! falsy "$PROTOKOLL_BUILD_LOCAL" && [ "$(printf '%s' "$PROTOKOLL_BUILD_LOCAL" | tr '[:upper:]' '[:lower:]')" = "auto" ]; then
-    if [ "$HAS_LOCAL_DOCKERFILES" = true ] && [ "$EXPLICIT_APPLICATION_IMAGE" = false ]; then
-        BUILD_LOCAL_IMAGES=true
-    fi
-fi
-
-if [ "$BUILD_LOCAL_IMAGES" = true ]; then
-    FRONTEND_IMAGE="gremienpilot-frontend:gemma4-lora"
-    BACKEND_CPU_IMAGE="gremienpilot-backend:gemma4-lora"
-    BACKEND_GPU_IMAGE="gremienpilot-backend:gpu-gemma4-lora"
-    BACKEND_IMAGE="$BACKEND_CPU_IMAGE"
-    export FRONTEND_IMAGE BACKEND_IMAGE BACKEND_GPU_IMAGE
-fi
-
 ########################################
 # Show help message
 ########################################
@@ -174,16 +125,15 @@ show_help() {
     echo "  status      Status der Dienste anzeigen"
     echo "  restart     Anwendung neu starten"
     echo "  logs        Live-Logs anzeigen (Strg+C zum Beenden)"
-    echo "  cleanup     Alle Daten loeschen und neu starten"
+    echo "  cleanup     Docker-Volumes inkl. Sitzungsdatenbank entfernen"
     echo "  help        Diese Hilfe anzeigen"
     echo ""
     echo "Optionale Umgebungsvariablen:"
-    echo "  PROTOKOLL_IMAGE_TAG=v1.2.3       Stabile App-Images verwenden"
-    echo "  PROTOKOLL_BUILD_LOCAL=auto       Lokale Repo-Images bauen: auto, true, false"
+    echo "  PROTOKOLL_BUILD_LOCAL=auto       Lokaler Build: auto oder true"
     echo "  PROTOKOLL_BUILD_NO_CACHE=true    Lokalen Docker-Build ohne Cache ausfuehren"
     echo "  PROTOKOLL_PRECACHE_MODELS=0      Modelle beim lokalen Build vorladen: 0 oder 1"
-    echo "  PROTOKOLL_PULL_POLICY=missing    Pull-Verhalten: missing, always, never"
-    echo "  FRONTEND_IMAGE/BACKEND_IMAGE/... Vollstaendige Image-Referenzen setzen"
+    echo "  PROTOKOLL_PULL_POLICY=missing    Fehlende Laufzeit-Images laden"
+    echo "  Fuer eigene Images, Tags und andere Pull-Regeln Docker Compose direkt verwenden."
     echo ""
     echo "Beispiele:"
     echo "  ./setup.sh build    # Nach Code-Aenderungen neu bauen"
@@ -198,17 +148,52 @@ show_help() {
 # Use the local image names produced by this repository
 ########################################
 set_local_application_images() {
-    BUILD_LOCAL_IMAGES=true
-    PROTOKOLL_PULL_POLICY="missing"
+    local option build_local
+    build_local=$(configured_value PROTOKOLL_BUILD_LOCAL auto)
+    if { [ "$build_local" != auto ] && ! truthy "$build_local"; } ||
+       [ "$(configured_value PROTOKOLL_PULL_POLICY missing)" != missing ]; then
+        error "Setup baut lokal (auto/true, Pull-Regel missing). Fuer andere Regeln Docker Compose direkt verwenden."
+        return 1
+    fi
+    for option in PROTOKOLL_IMAGE_TAG FRONTEND_IMAGE BACKEND_IMAGE BACKEND_GPU_IMAGE; do
+        if [ -n "$(configured_value "$option")" ]; then
+            error "$option wird von setup build nicht unterstuetzt. Docker Compose direkt verwenden."
+            return 1
+        fi
+    done
+    PROTOKOLL_BUILD_NO_CACHE=$(configured_value PROTOKOLL_BUILD_NO_CACHE false)
+    PROTOKOLL_PRECACHE_MODELS=$(configured_value PROTOKOLL_PRECACHE_MODELS 0)
+    case "$PROTOKOLL_PRECACHE_MODELS" in
+        0) ;;
+        1)
+            if [ -z "$(configured_value HF_TOKEN)" ]; then
+                error "Zum Vorladen HF_TOKEN in .env oder der Umgebung setzen."
+                return 1
+            fi ;;
+        *) error "PROTOKOLL_PRECACHE_MODELS muss 0 oder 1 sein."; return 1 ;;
+    esac
     FRONTEND_IMAGE="gremienpilot-frontend:gemma4-lora"
     BACKEND_CPU_IMAGE="gremienpilot-backend:gemma4-lora"
     BACKEND_GPU_IMAGE="gremienpilot-backend:gpu-gemma4-lora"
-    BACKEND_IMAGE="$BACKEND_CPU_IMAGE"
-    export FRONTEND_IMAGE BACKEND_IMAGE BACKEND_GPU_IMAGE
 }
 
 project_volume_name() {
-    printf '%s_%s' "$(basename "$SCRIPT_DIR")" "$1"
+    # Read only the top-level volume section, never log resolved environment data.
+    # An unexpected format or external volume must not authorize deletion.
+    local files=()
+    if [ "$USE_GPU" = true ]; then files=(-f docker-compose.yml -f docker-compose.gpu.yml); fi
+    (
+        set -o pipefail
+        docker compose "${files[@]}" config --format yaml 2>/dev/null | awk -v key="$1:" '
+            /^[^ ]/ { volumes=($0=="volumes:"); selected=0; next }
+            volumes && /^  [^ ]/ { selected=($1==key); next }
+            volumes && /^    name: / { seen[$2]++; if (selected) { name=$2; count++ } }
+            selected && /^    external:/ { external=1 }
+            END {
+                if (external || count!=1 || seen[name]!=1 || name !~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/) exit 1
+                print name
+            }'
+    )
 }
 
 volume_exists() {
@@ -217,7 +202,7 @@ volume_exists() {
 
 remove_existing_containers_for_rebuild() {
     local containers
-    containers=$(docker compose ps -a -q 2>/dev/null)
+    containers=$(docker compose ps -a -q 2>/dev/null) || return 1
     if [ -z "$containers" ]; then
         return 0
     fi
@@ -243,10 +228,12 @@ remove_existing_containers_for_rebuild() {
 confirm_model_cache_handling() {
     # Gemma uses the data/gemma4 bind mount, not an Ollama model volume.
     # Session data (backend_state) is not a disposable model cache.
-    local volume_names=(
-        "$(project_volume_name backend_hf_cache)"
-        "$(project_volume_name backend_torch_cache)"
-    )
+    local hf torch
+    if ! hf=$(project_volume_name backend_hf_cache) || ! torch=$(project_volume_name backend_torch_cache); then
+        error "Modell-Volume-Namen konnten nicht sicher ermittelt werden."
+        return 1
+    fi
+    local volume_names=("$hf" "$torch")
     local existing_volumes=()
     local volume
 
@@ -295,7 +282,15 @@ confirm_model_cache_handling() {
 build_local_images() {
     info "Baue lokale Docker-Images aus dem geklonten Repository..."
 
-    local build_args=()
+    local build_args=() backend_args=() token
+    if [ -f "$SCRIPT_DIR/.certs/custom-ca.crt" ]; then
+        build_args+=(--secret "id=custom_ca,src=$SCRIPT_DIR/.certs/custom-ca.crt")
+    fi
+    if [ "$PROTOKOLL_PRECACHE_MODELS" = 1 ]; then
+        token=$(configured_value HF_TOKEN)
+        if [ -z "$token" ]; then error "HF_TOKEN fehlt."; return 1; fi
+        backend_args+=(--secret id=hf_token,env=HF_TOKEN)
+    fi
     local revision
     if [ -d .git ] && revision=$(git rev-parse --verify HEAD 2>/dev/null) && [ -z "$(git status --porcelain)" ]; then
         build_args+=(--label "org.opencontainers.image.revision=$revision")
@@ -312,7 +307,7 @@ build_local_images() {
     fi
 
     info "Baue Backend-Image: $backend_tag"
-    docker build "${build_args[@]}" --build-arg "PRECACHE_MODELS=$PROTOKOLL_PRECACHE_MODELS" -f "$backend_dockerfile" -t "$backend_tag" "./app/backend"
+    HF_TOKEN="$token" docker build "${build_args[@]}" "${backend_args[@]}" --build-arg "PRECACHE_MODELS=$PROTOKOLL_PRECACHE_MODELS" -f "$backend_dockerfile" -t "$backend_tag" "./app/backend"
     if [ $? -ne 0 ]; then
         error "Backend-Image konnte nicht gebaut werden."
         return 1
@@ -370,7 +365,19 @@ image_exists() {
 # Check if llama.cpp model is downloaded
 ########################################
 gemma_model_exists() {
-    [ -s "$SCRIPT_DIR/data/gemma4/checksums.sha256" ]
+    local dir="$SCRIPT_DIR/data/gemma4" file hash
+    local checksums="$dir/checksums.sha256"
+    local sha=(sha256sum)
+    if ! command -v sha256sum >/dev/null; then sha=(shasum -a 256); fi
+    [ -s "$checksums" ] && [ -s "$dir/manifest.json" ] || return 1
+    grep -Fq '"153460cf9a7c566df4a809a2f454c7b854c2405c"' "$dir/manifest.json" || return 1
+    [ "$(awk 'END { print NR }' "$checksums")" = 3 ] || return 1
+    grep -Fxq '38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84  weights/gemma-4-31B-it-Q4_K_M.gguf' "$checksums" || return 1
+    for file in weights/gemma-4-31B-it-Q4_K_M.gguf weights/mmproj-F16.gguf gemma-4-31b-protokoll-f16.gguf; do
+        [ -f "$dir/$file" ] && [ -s "$dir/$file" ] || return 1
+        hash=$("${sha[@]}" < "$dir/$file") || return 1
+        grep -Fxq "${hash%% *}  $file" "$checksums" || return 1
+    done
 }
 
 build_gemma_converter() {
@@ -424,7 +431,7 @@ check_disk_space() {
         MISSING_ITEMS+=("llama.cpp-Image (~2GB)")
     fi
 
-    if ! gemma_model_exists; then
+    if [ "$GEMMA_VALID" != true ]; then
         if ! image_exists "$GEMMA_CONVERTER_IMAGE"; then
             required_gb=$((required_gb + 3))
             MISSING_ITEMS+=("Python-/Gemma-Konverter-Image (~3GB)")
@@ -470,40 +477,6 @@ check_disk_space() {
 
     success "Speicherplatz OK (${available_gb}GB verfuegbar, ~${required_gb}GB benoetigt)"
     return 0
-}
-
-########################################
-# Pull images according to policy
-########################################
-pull_images() {
-    case "$PROTOKOLL_PULL_POLICY" in
-        always)
-            info "Pruefe auf Aktualisierungen (Pull-Policy: always)..."
-            ;;
-        missing)
-            if [ ${#MISSING_ITEMS[@]} -eq 0 ]; then
-                info "Lokale Images vorhanden; ueberspringe Pull (PROTOKOLL_PULL_POLICY=missing)."
-                return 0
-            fi
-            info "Lade fehlende Images (Pull-Policy: missing)..."
-            ;;
-        never)
-            info "Ueberspringe Image-Pull (PROTOKOLL_PULL_POLICY=never)."
-            return 0
-            ;;
-        *)
-            warn "Unbekannte PROTOKOLL_PULL_POLICY '$PROTOKOLL_PULL_POLICY'; verwende 'missing'."
-            if [ ${#MISSING_ITEMS[@]} -eq 0 ]; then
-                return 0
-            fi
-            ;;
-    esac
-
-    if [ "$USE_GPU" = true ]; then
-        docker compose -f docker-compose.yml -f docker-compose.gpu.yml pull 2>/dev/null || warn "Konnte Images nicht aktualisieren - verwende lokale Images"
-    else
-        docker compose pull 2>/dev/null || warn "Konnte Images nicht aktualisieren - verwende lokale Images"
-    fi
 }
 
 ########################################
@@ -597,7 +570,7 @@ check_ports() {
         if port_in_use "$port"; then
             # Check if it's our own Docker container
             local is_our_container=false
-            if docker compose ps 2>/dev/null | grep -q "0.0.0.0:${port}->"; then
+            if docker compose ps 2>/dev/null | grep -q ":${port}->"; then
                 is_our_container=true
             fi
 
@@ -646,105 +619,6 @@ check_ports() {
         done
         return 1
     fi
-}
-
-########################################
-# Check for existing installation
-########################################
-check_existing_installation() {
-    # Check if docker compose containers exist
-    local containers
-    containers=$(docker compose ps -q 2>/dev/null)
-
-    if [ -z "$containers" ]; then
-        return 0  # No existing installation
-    fi
-
-    # Check container states
-    local running_count
-    local unhealthy_count
-    local exited_count
-
-    running_count=$(docker compose ps --status running -q 2>/dev/null | wc -l | tr -d ' ')
-    unhealthy_count=$(docker compose ps 2>/dev/null | grep -c "unhealthy" || echo "0")
-    exited_count=$(docker compose ps --status exited -q 2>/dev/null | wc -l | tr -d ' ')
-
-    # All healthy and running
-    if [ "$running_count" -ge 3 ] && [ "$unhealthy_count" -eq 0 ]; then
-        echo ""
-        echo -e "${GREEN}Die Anwendung laeuft bereits!${NC}"
-        echo ""
-        echo "  Frontend: http://localhost:${PORT_FRONTEND}"
-        echo ""
-        echo "Optionen:"
-        echo "  1. Browser oeffnen"
-        echo "  2. Anwendung neu starten"
-        echo "  3. Anwendung stoppen"
-        echo "  4. Status anzeigen"
-        echo "  5. Nichts tun (beenden)"
-        echo ""
-        read -p "Ihre Wahl (1/2/3/4/5): " -n 1 -r
-        echo ""
-
-        case $REPLY in
-            1)
-                open_browser
-                exit 0
-                ;;
-            2)
-                do_restart
-                exit $?
-                ;;
-            3)
-                do_stop
-                exit $?
-                ;;
-            4)
-                do_status
-                exit 0
-                ;;
-            5|*)
-                exit 0
-                ;;
-        esac
-    fi
-
-    # Some containers exist but not all healthy - partial/failed installation
-    if [ "$exited_count" -gt 0 ] || [ "$unhealthy_count" -gt 0 ] || [ "$running_count" -lt 3 ]; then
-        echo ""
-        warn "Es wurde eine unvollstaendige Installation gefunden!"
-        echo ""
-        echo "Container-Status:"
-        docker compose ps 2>/dev/null | head -10
-        echo ""
-        echo "Optionen:"
-        echo "  1. Aufraeumen und neu starten (empfohlen)"
-        echo "  2. Versuchen, bestehende Container zu reparieren"
-        echo "  3. Abbrechen"
-        echo ""
-        read -p "Ihre Wahl (1/2/3): " -n 1 -r
-        echo ""
-
-        case $REPLY in
-            1)
-                info "Raeume bestehende Container auf..."
-                docker compose down --remove-orphans 2>/dev/null
-                success "Aufgeraeumt. Starte neu..."
-                return 0  # Continue with fresh setup
-                ;;
-            2)
-                info "Versuche Container zu reparieren..."
-                docker compose up -d 2>/dev/null
-                wait_for_services
-                exit $?
-                ;;
-            3|*)
-                exit 0
-                ;;
-        esac
-    fi
-
-    return 0
 }
 
 ########################################
@@ -832,8 +706,10 @@ wait_for_services() {
     local wait_count=0 next_progress=0
 
     while [ "$max_wait" -eq 0 ] || [ $wait_count -lt "$max_wait" ]; do
-        if curl -fs --max-time 2 http://localhost:${PORT_BACKEND}/health > /dev/null 2>&1 &&
-           curl -fs --max-time 2 http://127.0.0.1:${PORT_LLM}/health > /dev/null 2>&1; then
+        if curl -fs --max-time 2 http://127.0.0.1:${PORT_BACKEND}/health > /dev/null 2>&1 &&
+           curl -fs --max-time 2 http://127.0.0.1:${PORT_LLM}/health > /dev/null 2>&1 &&
+           curl -fs --max-time 2 "http://${FRONTEND_HOST}:${PORT_FRONTEND}/" > /dev/null 2>&1 &&
+           curl -fs --max-time 10 "http://${FRONTEND_HOST}:${PORT_FRONTEND}/api/llm/diagnostics" > /dev/null 2>&1; then
             break
         fi
 
@@ -892,7 +768,7 @@ show_failure_diagnostics() {
     echo ""
     echo "Naechste Schritte:"
     echo "  1. ./setup.sh logs     # Detaillierte Logs anzeigen"
-    echo "  2. ./setup.sh cleanup  # Alles loeschen und neu starten"
+    echo "  2. ./setup.sh start    # Laufende Dienste erneut pruefen"
     echo ""
 }
 
@@ -906,20 +782,7 @@ show_success_message() {
     echo -e "==============================================${NC}"
     echo ""
     echo "Oeffnen Sie Ihren Browser:"
-    echo -e "  ${GREEN}http://localhost:${PORT_FRONTEND}${NC}"
-
-    # Show network URL for access from other machines
-    local ip_addr
-    if [[ "$OSTYPE" == "darwin"* ]]; then
-        ip_addr=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null)
-    else
-        ip_addr=$(hostname -I 2>/dev/null | awk '{print $1}')
-    fi
-    if [ -n "$ip_addr" ]; then
-        echo ""
-        echo "Zugriff von anderen Geraeten im Netzwerk:"
-        echo -e "  ${GREEN}http://${ip_addr}:${PORT_FRONTEND}${NC}"
-    fi
+    echo -e "  ${GREEN}http://${FRONTEND_HOST}:${PORT_FRONTEND}${NC}"
 
     echo ""
     echo "Nuetzliche Befehle:"
@@ -935,9 +798,9 @@ show_success_message() {
 ########################################
 open_browser() {
     if [[ "$OSTYPE" == "darwin"* ]]; then
-        open "http://localhost:${PORT_FRONTEND}" 2>/dev/null || true
+        open "http://${FRONTEND_HOST}:${PORT_FRONTEND}" 2>/dev/null || true
     elif command -v xdg-open &> /dev/null; then
-        xdg-open "http://localhost:${PORT_FRONTEND}" 2>/dev/null || true
+        xdg-open "http://${FRONTEND_HOST}:${PORT_FRONTEND}" 2>/dev/null || true
     fi
 }
 
@@ -951,55 +814,47 @@ do_build() {
     echo -e "==============================================${NC}"
     echo ""
 
-    set_local_application_images
-    PROTOKOLL_PRECACHE_MODELS="${PROTOKOLL_PRECACHE_MODELS:-0}"
-
-    # Pre-flight checks
-    check_docker || exit 1
-    initialize_configuration || exit 1
-    check_disk_space || exit 1
-    # Resolve converter dependencies before stopping an existing installation.
-    if ! gemma_model_exists; then
-        build_gemma_converter || return 1
-    fi
-    remove_existing_containers_for_rebuild || exit 1
+    check_docker || return 1
+    initialize_configuration || return 1
+    set_local_application_images || return 1
+    info "Pruefe Gemma-Dateien und Revision. Die Pruefung kann mehrere Minuten dauern."
+    GEMMA_VALID=false
+    if gemma_model_exists; then GEMMA_VALID=true; fi
+    check_disk_space || return 1
     check_ram
-    check_ports || exit 1
     check_gpu
-    info "Gemma Q4_K_M: CPU 0 / GPU 12 Layer (ohne Override); lange CPU-Zeitlimits aktiv. Bestehende .env-Werte bleiben erhalten."
-    confirm_model_cache_handling || exit 1
 
-    # Create uploads directory
-    mkdir -p uploads
-
-    if ! gemma_model_exists; then
-        prepare_gemma_assets || return 1
-    fi
-
-    # Start the application
-    echo ""
-    info "Baue und starte die Anwendung..."
-
-    if [ ${#MISSING_ITEMS[@]} -gt 0 ]; then
-        echo "Downloads koennen einige Minuten dauern."
-    fi
-    echo ""
-
-    if [ "$BUILD_LOCAL_IMAGES" = true ]; then
-        build_local_images || exit 1
-        info "Pruefe Runtime-Image fuer llama.cpp..."
-        docker compose pull llama 2>/dev/null || warn "Konnte llama.cpp-Image nicht aktualisieren. Docker versucht es beim Start erneut."
-    else
-        pull_images
-    fi
-    echo ""
-
+    local files=() expected_backend="$BACKEND_CPU_IMAGE" images active
     if [ "$USE_GPU" = true ]; then
-        info "Starte im GPU-Modus..."
-        docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --force-recreate
-    else
-        info "Starte im CPU-Modus..."
-        docker compose up -d --force-recreate
+        files=(-f docker-compose.yml -f docker-compose.gpu.yml)
+        expected_backend="$BACKEND_GPU_IMAGE"
+    fi
+    images=$(docker compose "${files[@]}" config --images) || return 1
+    if ! grep -Fxq "$expected_backend" <<<"$images" || ! grep -Fxq "$FRONTEND_IMAGE" <<<"$images"; then
+        error "Die Compose-Images stimmen nicht mit den lokalen Build-Namen ueberein."
+        return 1
+    fi
+
+    if [ "$GEMMA_VALID" != true ]; then
+        active=$(docker compose "${files[@]}" ps -q llama) || return 1
+        if [ -n "$active" ]; then
+            error "Modellsatz fehlt oder ist ungueltig. Nach Ende laufender Jobs setup stop und danach setup build ausfuehren."
+            return 1
+        fi
+        build_gemma_converter || return 1
+        prepare_gemma_assets || return 1
+        if ! gemma_model_exists; then error "Gemma-Pruefung nach Vorbereitung fehlgeschlagen."; return 1; fi
+    fi
+
+    mkdir -p uploads || return 1
+    build_local_images || return 1
+    remove_existing_containers_for_rebuild || return 1
+    check_ports || return 1
+    confirm_model_cache_handling || return 1
+    info "Starte Anwendung mit $expected_backend und $FRONTEND_IMAGE..."
+    if ! docker compose "${files[@]}" up -d --force-recreate --pull missing; then
+        error "Container konnten nicht gestartet werden."
+        return 1
     fi
 
     wait_for_services
@@ -1092,13 +947,13 @@ do_status() {
     echo ""
 
     # Check health
-    if curl -s "http://localhost:${PORT_BACKEND}/health" > /dev/null 2>&1; then
+    if curl -fs --max-time 2 "http://127.0.0.1:${PORT_BACKEND}/health" > /dev/null 2>&1; then
         echo -e "${GREEN}Backend: Erreichbar${NC}"
     else
         echo -e "${RED}Backend: Nicht erreichbar${NC}"
     fi
 
-    if curl -s "http://localhost:${PORT_FRONTEND}" > /dev/null 2>&1; then
+    if curl -fs --max-time 2 "http://${FRONTEND_HOST}:${PORT_FRONTEND}" > /dev/null 2>&1; then
         echo -e "${GREEN}Frontend: Erreichbar${NC}"
     else
         echo -e "${RED}Frontend: Nicht erreichbar${NC}"
@@ -1111,7 +966,7 @@ do_status() {
     fi
 
     echo ""
-    echo "URL: http://localhost:${PORT_FRONTEND}"
+    echo "URL: http://${FRONTEND_HOST}:${PORT_FRONTEND}"
     echo ""
 }
 
@@ -1121,13 +976,8 @@ do_status() {
 do_restart() {
     echo ""
     info "Starte die Anwendung neu..."
-    docker compose restart
-    success "Anwendung neu gestartet"
-    echo ""
-
-    # Brief wait and check
-    sleep 3
-    do_status
+    if ! docker compose restart; then error "Neustart fehlgeschlagen."; return 1; fi
+    wait_for_services
 }
 
 ########################################
@@ -1145,12 +995,12 @@ do_logs() {
 ########################################
 do_cleanup() {
     echo ""
-    warn "ACHTUNG: Dies loescht alle Anwendungsdaten!"
+    warn "ACHTUNG: Dies loescht die Sitzungsdatenbank unwiderruflich!"
     echo ""
     echo "Folgendes wird entfernt:"
-    echo "  - Alle Docker-Container"
-    echo "  - Alle Volumes (inkl. heruntergeladener Modelle)"
-    echo "  - Hochgeladene Dateien bleiben erhalten (uploads/)"
+    echo "  - Container und Volumes des Projekts, inklusive Modell-Caches"
+    echo "  - backend_state: Datenbank mit Sitzungen, Jobs und Sprecherprofilen!"
+    echo "Vorher sichern. uploads/ und data/ bleiben auf dem Host erhalten."
     echo ""
     read -p "Sind Sie sicher? (j/N): " -n 1 -r
     echo ""
@@ -1161,7 +1011,10 @@ do_cleanup() {
     fi
 
     info "Raeume auf..."
-    docker compose down -v --remove-orphans 2>/dev/null
+    if ! docker compose down -v --remove-orphans; then
+        error "Aufraeumen fehlgeschlagen."
+        return 1
+    fi
     success "Aufraeumen abgeschlossen"
     echo ""
 

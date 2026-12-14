@@ -156,7 +156,7 @@ def prepare(destination, llama, download_only=False):
         manifest['llama_commit'] = commit
         runtime_files = ['weights/gemma-4-31B-it-Q4_K_M.gguf', 'weights/mmproj-F16.gguf', adapter.name]
         (destination / 'checksums.sha256').write_text(''.join(
-            f'{manifest["files"][name]}  {name}\n' for name in runtime_files), encoding='ascii')
+            f'{manifest["files"][name]}  {name}\n' for name in runtime_files), encoding='ascii', newline='\n')
     (destination / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
 
 
