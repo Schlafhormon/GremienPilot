@@ -215,6 +215,9 @@ export async function startPipeline(
     throw new Error('PDF-Erkennung ist aktiviert, aber keine Einladung hochgeladen. PDF auswählen oder PDF-Erkennung ausschalten.');
   }
   if (options.pdfSourceJobId) formData.append('pdf_source_job_id', options.pdfSourceJobId);
+  if (options.metadataOverrides && Object.keys(options.metadataOverrides).length) {
+    formData.append('metadata_overrides', JSON.stringify(options.metadataOverrides));
+  }
   if (options.pdfFile) {
     formData.append("pdf", options.pdfFile);
   }

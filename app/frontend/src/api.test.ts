@@ -152,6 +152,7 @@ describe('api session client', () => {
     await startPipeline(new File(['audio'], 'meeting.mp3', { type: 'audio/mpeg' }), {
       sessionId: 'session-1',
       revision: 27,
+      metadataOverrides: { location: 'Saal B', title: '' },
       pdfFile: new File(['pdf'], 'agenda.pdf', { type: 'application/pdf' }),
       tops: ['Begruessung', 'Haushalt'],
       model: 'qwen3:8b',
@@ -167,6 +168,7 @@ describe('api session client', () => {
     });
     expect(body.get('session_id')).toBe('session-1');
     expect(body.get('revision')).toBe('27');
+    expect(body.get('metadata_overrides')).toBe(JSON.stringify({ location: 'Saal B', title: '' }));
     expect(body.get('tops')).toBe(JSON.stringify(['Begruessung', 'Haushalt']));
     expect(body.get('model')).toBe('qwen3:8b');
     expect(body.get('system_prompt')).toBe('Prompt');

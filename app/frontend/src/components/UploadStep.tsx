@@ -1,9 +1,11 @@
 import { useState, useRef, useEffect, type DragEvent, type ChangeEvent } from 'react';
-import type { AgendaInputMode, UploadStepProps, PdfAgendaExtractionResult } from '../types';
+import type { AgendaInputMode, InvitationOrigin, MetadataOverrides, UploadStepProps, PdfAgendaExtractionResult } from '../types';
 import { extractAgendaDataFromPDF, pdfResultUsable, pdfResultReviewable, pollModelJob, API_BASE, type ModelJob } from '../api';
 import ProcessingModeSwitch from './ProcessingModeSwitch';
 import PdfSources from './PdfSources';
 import TopOrderOption from './TopOrderOption';
+
+const meetingFields = ['committee', 'location', 'title', 'date'] as const;
 
 function formatLimit(bytes: number) {
   if (bytes % (2 ** 30) === 0) return `${bytes / (2 ** 30)} GiB`;
@@ -12,6 +14,9 @@ function formatLimit(bytes: number) {
 }
 
 export default function UploadStep({
+  invitationOrigin,
+  metadataOverrides = {},
+  onMetadataEdit,
   limits,
   enforceTopOrder = false,
   setEnforceTopOrder,
@@ -38,6 +43,8 @@ export default function UploadStep({
   exportMetadata,
   setExportMetadata,
 }: UploadStepProps) {
+  const localOrigin = useRef<InvitationOrigin | null>(null);
+  const origin = invitationOrigin ?? localOrigin;
   const currentInput = useRef('');
   currentInput.current = JSON.stringify({ tops, exportMetadata, processingMode });
   const extractionAbort = useRef<AbortController | null>(null);
@@ -121,24 +128,77 @@ export default function UploadStep({
     e.currentTarget.value = '';
   };
 
+  const removeDerivedValues = () => {
+    const source = origin.current;
+    origin.current = null;
+    if (!source || source.sha256 !== pdfExtraction?.document?.sha256) return { tops, exportMetadata };
+    const manual = tops.filter((top, index) => source.titles[index] !== top);
+    const restored = { ...exportMetadata };
+    for (const key of meetingFields) {
+      if (source.previous[key] !== undefined && !(key in metadataOverrides)) restored[key] = source.previous[key]!;
+    }
+    setTops(manual);
+    setExportMetadata(restored);
+    return { tops: manual, exportMetadata: restored };
+  };
+
+  const applyInvitation = (result: PdfAgendaExtractionResult, input = { tops, exportMetadata }) => {
+    const titles = result.tops.map(top => top.trim()).filter(Boolean);
+    const manual = input.tops.filter(top => top.trim());
+    const previous: MetadataOverrides = {};
+    const metadata = { ...input.exportMetadata };
+    for (const key of meetingFields) {
+      const value = result.metadata?.[key]?.trim();
+      if (!value || key in metadataOverrides) continue;
+      const untouched = !metadata[key].trim() || key === 'date' ||
+        (key === 'title' && metadata.title === 'Sitzungsprotokoll');
+      if (!untouched) continue;
+      previous[key] = metadata[key];
+      metadata[key] = value;
+    }
+    origin.current = {
+      sha256: result.document?.sha256,
+      titles: [...titles, ...manual.map(() => null)],
+      previous,
+    };
+    onPdfExtracted?.(result);
+    if (Object.keys(previous).length) setExportMetadata(metadata);
+    if (titles.length) {
+      setTops([...titles, ...manual]);
+      setSkipAgendaDetection(false);
+      setAutoDetectTopsFromPdf(false);
+      setShowManualTops(true);
+      setExtractedCount(titles.length);
+    } else {
+      setExtractionError('Keine TOPs im PDF gefunden. Bitte manuell eingeben.');
+    }
+  };
+
   const selectPdf = (file: File | null) => {
+    extractionAbort.current?.abort('detach');
+    const input = removeDerivedValues();
     setPdfFile(file);
     setPdfJob(null);
+    setSavedJobId(null);
+    if (savedJobId && localStorage.getItem('gremienpilot-pdf-job') === savedJobId) {
+      localStorage.removeItem('gremienpilot-pdf-job');
+    }
     setRecovered(null);
     setExtractionError(null);
     setExtractedCount(null);
     if (file) {
       setSkipAgendaDetection(false);
-      if (!autoDetectTopsFromPdf) void extractTopsFromFile(file);
+      if (!autoDetectTopsFromPdf) void extractTopsFromFile(file, input);
     }
   };
 
-  const extractTopsFromFile = async (file: File) => {
+  const extractTopsFromFile = async (file: File, input = { tops, exportMetadata }) => {
     if (limits && file.size > limits.max_upload_bytes) return;
     extractionAbort.current?.abort('detach');
     const controller = new AbortController();
     extractionAbort.current = controller;
-    const snapshot = currentInput.current;
+    const snapshot = JSON.stringify({ ...input, processingMode });
+    currentInput.current = snapshot;
     setIsExtractingTops(true);
     setJobPhase('');
     setExtractionError(null);
@@ -150,6 +210,7 @@ export default function UploadStep({
         processingMode,
         signal: controller.signal,
         onStatus: job => {
+          if (controller.signal.aborted || !mounted.current) return;
           setPdfJob(job);
           setSavedJobId(job.job_id);
           if (job.progress?.page) {
@@ -173,21 +234,9 @@ export default function UploadStep({
         setRecovered(extracted);
         return;
       }
-      onPdfExtracted?.(extracted);
-      const extractedTops = extracted.tops.map((top) => top.trim()).filter(Boolean);
-      applyDetectedMetadata(extracted.metadata ?? {});
-
-      if (extractedTops.length > 0) {
-        setTops(extractedTops);
-        setSkipAgendaDetection(false);
-        setAutoDetectTopsFromPdf(false);
-        setShowManualTops(true);
-        setExtractedCount(extractedTops.length);
-      } else {
-        setExtractionError('Keine TOPs im PDF gefunden. Bitte manuell eingeben.');
-      }
+      applyInvitation(extracted, input);
     } catch (error) {
-      if (extractionAbort.current !== controller) return;
+      if (extractionAbort.current !== controller || controller.signal.reason === 'detach') return;
       const errorMessage = error instanceof Error ? error.message : 'Unbekannter Fehler';
       setExtractionError(errorMessage);
     } finally {
@@ -205,6 +254,7 @@ export default function UploadStep({
   };
 
   const updateTop = (index: number, value: string) => {
+    if (origin.current) origin.current.titles[index] = null;
     const newTops = [...tops];
     newTops[index] = value;
     setTops(newTops);
@@ -217,6 +267,7 @@ export default function UploadStep({
   };
 
   const removeTop = (index: number) => {
+    origin.current?.titles.splice(index, 1);
     if (tops.length > 1) {
       setTops(tops.filter((_, i) => i !== index));
     } else {
@@ -236,46 +287,10 @@ export default function UploadStep({
   };
 
   const updateExportMetadata = (patch: Partial<typeof exportMetadata>) => {
+    for (const field of meetingFields) {
+      if (field in patch) onMetadataEdit?.({ [field]: patch[field] });
+    }
     setExportMetadata({ ...exportMetadata, ...patch });
-  };
-
-  const applyDetectedMetadata = (metadata: {
-    committee?: string;
-    date?: string;
-    location?: string;
-    title?: string;
-  }) => {
-    const patch: Partial<typeof exportMetadata> = {};
-    const defaultDate = new Date().toISOString().slice(0, 10);
-    if (metadata.committee?.trim() && !exportMetadata.committee.trim()) {
-      patch.committee = metadata.committee.trim();
-    }
-    if (
-      metadata.date?.trim() &&
-      (
-        !exportMetadata.date.trim() ||
-        exportMetadata.date === defaultDate ||
-        (
-          !exportMetadata.committee.trim() &&
-          !exportMetadata.location.trim() &&
-          exportMetadata.title === 'Sitzungsprotokoll'
-        )
-      )
-    ) {
-      patch.date = metadata.date.trim();
-    }
-    if (metadata.location?.trim() && !exportMetadata.location.trim()) {
-      patch.location = metadata.location.trim();
-    }
-    if (
-      metadata.title?.trim() &&
-      (!exportMetadata.title.trim() || exportMetadata.title === 'Sitzungsprotokoll')
-    ) {
-      patch.title = metadata.title.trim();
-    }
-    if (Object.keys(patch).length > 0) {
-      setExportMetadata({ ...exportMetadata, ...patch });
-    }
   };
 
   const restorePdfResult = async () => {
@@ -302,12 +317,7 @@ export default function UploadStep({
 
   const applyRecoveredPdf = () => {
     if (!recovered) return;
-    setTops(recovered.tops);
-    applyDetectedMetadata(recovered.metadata);
-    setAutoDetectTopsFromPdf(false);
-    setSkipAgendaDetection(false);
-    setShowManualTops(true);
-    onPdfExtracted?.(recovered);
+    applyInvitation(recovered);
     setRecovered(null);
   };
 
@@ -316,8 +326,14 @@ export default function UploadStep({
     setSkipAgendaDetection(mode === 'skip');
     setAutoDetectTopsFromPdf(mode === 'pdf');
     if (mode === 'skip') {
-      setTops([]);
       selectPdf(null);
+      setTops([]);
+    } else if (mode === 'pdf' && (pdfExtraction || recovered)) {
+      removeDerivedValues();
+      setPdfFile(pdfFile);
+      setRecovered(null);
+      setPdfJob(null);
+      setExtractedCount(null);
     } else if (skipAgendaDetection && tops.length === 0) {
       setTops(['']);
     } else if (mode === 'immediate' && pdfFile && !pdfExtraction && !recovered && validTopCount === 0) {
@@ -599,7 +615,14 @@ export default function UploadStep({
             </p>
             <ProcessingModeSwitch
               mode={processingMode}
-              onChange={mode => { setRecovered(null); setProcessingMode?.(mode); }}
+              onChange={mode => {
+                if (mode === 'slow' && pdfExtraction?.processing_mode === 'fast') {
+                  removeDerivedValues();
+                  setExtractedCount(null);
+                }
+                setRecovered(null);
+                setProcessingMode?.(mode);
+              }}
               disabled={processingModeDisabled || isExtractingTops}
             />
             <TopOrderOption checked={enforceTopOrder} onChange={setEnforceTopOrder} disabled={processingModeDisabled} />

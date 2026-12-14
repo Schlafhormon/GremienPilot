@@ -499,6 +499,71 @@ describe('App pipeline flow', () => {
     expect(JSON.parse(localStorage.getItem('llm-settings')!).systemPrompt).toBe('Gespeicherte Fachvorgabe');
   });
 
+  it('computes a fresh local calendar default for each new session', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2027, 0, 3, 23, 55));
+      const user = userEvent.setup();
+      render(<App />);
+      await user.click(screen.getByText('Sitzungsdaten für den Export'));
+      const date = screen.getByLabelText('Datum');
+      expect(date).toHaveValue('2027-01-03');
+      fireEvent.change(date, { target: { value: '2021-08-02' } });
+      vi.setSystemTime(new Date(2027, 0, 4, 0, 30));
+      expect(date).toHaveValue('2021-08-02');
+      await user.click(screen.getByRole('button', { name: 'Verlauf' }));
+      await user.click((await screen.findAllByRole('button', { name: /Neue Sitzung/ }))[0]!);
+      expect(await screen.findByLabelText('Datum')).toHaveValue('2027-01-04');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['same', 'removed', 'deferred', 'failed', 'replaced'])('tracks corrections separately from the source PDF (%s)', async action => {
+    const user = userEvent.setup();
+    vi.mocked(extractAgendaDataFromPDF).mockResolvedValueOnce({
+      tops: ['Einladung A', 'Zweiter TOP'], metadata: { committee: 'Rat A', date: '2025-01-02', location: 'Rathaus', title: 'Alt' },
+      document: { sha256: 'hash-A', page_count: 1, job_id: 'pdf-A' },
+    });
+    const view = render(<App />);
+    const audio = view.container.querySelector<HTMLInputElement>('input[accept="audio/*"]')!;
+    const pdf = view.container.querySelector<HTMLInputElement>('input[accept=".pdf,application/pdf"]')!;
+    await user.click(screen.getByText('Verarbeitungseinstellungen'));
+    await user.selectOptions(screen.getByLabelText('Tagesordnungserkennung'), 'immediate');
+    await user.upload(audio, new File(['audio'], 'a.wav', { type: 'audio/wav' }));
+    await user.upload(pdf, new File(['a'], 'a.pdf', { type: 'application/pdf' }));
+    await screen.findByDisplayValue('Einladung A');
+    await user.click(screen.getByText('Sitzungsdaten für den Export'));
+    fireEvent.change(screen.getByLabelText('Ort'), { target: { value: 'Saal B' } });
+    fireEvent.change(screen.getByLabelText('Datum'), { target: { value: '2026-03-04' } });
+    fireEvent.change(screen.getByLabelText('Sitzungstitel'), { target: { value: '' } });
+    if (action !== 'deferred') fireEvent.change(screen.getByLabelText('Tagesordnungseintrag 2'), { target: { value: 'Mein TOP' } });
+    if (action === 'removed') await user.click(screen.getByRole('button', { name: 'Einladung entfernen' }));
+    else if (action !== 'same') {
+      if (action === 'deferred') await user.selectOptions(screen.getByLabelText('Tagesordnungserkennung'), 'pdf');
+      if (action === 'failed') vi.mocked(extractAgendaDataFromPDF).mockRejectedValueOnce(new Error('Defekt'));
+      if (action === 'replaced') vi.mocked(extractAgendaDataFromPDF).mockResolvedValueOnce({
+        tops: ['Einladung B'], metadata: { committee: 'Rat B', date: '2029-01-01', location: 'Museum', title: 'Neu' },
+        document: { sha256: 'hash-B', page_count: 1, job_id: 'pdf-B' },
+      });
+      await user.upload(pdf, new File(['b'], 'b.pdf', { type: 'application/pdf' }));
+      if (action === 'failed') await screen.findByText('Defekt');
+      if (action === 'replaced') await screen.findByDisplayValue('Einladung B');
+    }
+    expect(screen.getByLabelText('Gremium')).toHaveValue(action === 'same' ? 'Rat A' : action === 'replaced' ? 'Rat B' : '');
+    expect(screen.getByLabelText('Ort')).toHaveValue('Saal B');
+    expect(screen.getByLabelText('Datum')).toHaveValue('2026-03-04');
+    expect(screen.getByLabelText('Sitzungstitel')).toHaveValue('');
+    await user.click(screen.getByRole('button', { name: 'Automatisch verarbeiten' }));
+    await waitFor(() => expect(startPipeline).toHaveBeenCalledOnce());
+    const options = vi.mocked(startPipeline).mock.calls[0]![1]!;
+    expect(options.metadataOverrides).toEqual({ location: 'Saal B', date: '2026-03-04', title: '' });
+    expect(options.pdfSourceJobId).toBe(action === 'same' ? 'pdf-A' : action === 'replaced' ? 'pdf-B' : undefined);
+    if (action !== 'same') expect(options.tops).not.toContain('Einladung A');
+    if (action === 'deferred') expect(options.autoDetectTopsFromPdf).toBe(true);
+    else expect(options.tops).toContain('Mein TOP');
+  });
+
   it('starts auto-PDF processing without requiring immediate TOP extraction', async () => {
     const user = userEvent.setup();
     const { container } = render(<App />);

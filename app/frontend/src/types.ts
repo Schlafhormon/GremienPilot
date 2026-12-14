@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from 'react';
+import type { Dispatch, RefObject, SetStateAction } from 'react';
 
 /**
  * Shared type definitions for GremienPilot
@@ -126,6 +126,7 @@ export interface PipelineJob {
 }
 
 export interface PipelineStartOptions {
+  metadataOverrides?: MetadataOverrides;
   revision?: number | null;
   summaryStyle?: SummaryStyle;
   customSummaryPrompt?: string;
@@ -448,6 +449,14 @@ export interface ExportMetadata {
   includeGenerationNote: boolean;
 }
 
+export type MetadataOverrides = Partial<Pick<ExportMetadata, 'committee' | 'date' | 'location' | 'title'>>;
+
+export interface InvitationOrigin {
+  sha256?: string;
+  titles: (string | null)[];
+  previous: MetadataOverrides;
+}
+
 export interface PdfAgendaMetadata {
   time?: string;
   committee?: string;
@@ -508,6 +517,9 @@ export interface LLMSettings {
 }
 
 export interface UploadStepProps {
+  invitationOrigin?: RefObject<InvitationOrigin | null>;
+  metadataOverrides?: MetadataOverrides;
+  onMetadataEdit?: (patch: MetadataOverrides) => void;
   limits?: Pick<ServerCapabilities, 'max_upload_bytes' | 'max_request_bytes'>;
   setEnforceTopOrder?: (value: boolean) => void;
   enforceTopOrder?: boolean;

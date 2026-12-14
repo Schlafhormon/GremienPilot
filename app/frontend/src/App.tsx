@@ -48,6 +48,8 @@ import type {
   AgendaDetectionResponse,
   AgendaProposals,
   ExportMetadata,
+  MetadataOverrides,
+  InvitationOrigin,
   PipelineJob,
   PipelineResultResponse,
   ProcessingStepProps,
@@ -69,18 +71,21 @@ const SPEAKER_MEMORY_OPT_IN_KEY = "speaker-memory-opt-in";
 
 // Initial editable TOP fields before a session is processed
 const EMPTY_TOPS = ["", "", ""];
-const DEFAULT_SESSION_DATE = new Date().toISOString().slice(0, 10);
-const DEFAULT_EXPORT_METADATA: ExportMetadata = {
-  committee: "",
-  date: DEFAULT_SESSION_DATE,
-  location: "",
-  title: "Sitzungsprotokoll",
-  participants: [],
-  includeSpeakerList: true,
-  includeTranscript: false,
-  groupTranscriptByTop: false,
-  includeGenerationNote: true,
-};
+function newExportMetadata(): ExportMetadata {
+  const date = new Date();
+  const twoDigits = (value: number) => String(value).padStart(2, '0');
+  return {
+    committee: "",
+    date: `${date.getFullYear()}-${twoDigits(date.getMonth() + 1)}-${twoDigits(date.getDate())}`,
+    location: "",
+    title: "Sitzungsprotokoll",
+    participants: [],
+    includeSpeakerList: true,
+    includeTranscript: false,
+    groupTranscriptByTop: false,
+    includeGenerationNote: true,
+  };
+}
 
 // Generic system prompt for conversations without TOPs
 const GENERIC_SUMMARY_PROMPT = `Du bist ein Experte für die Zusammenfassung von Gesprächen und Audioaufnahmen.
@@ -309,7 +314,9 @@ export default function App() {
   const [summaries, setSummaries] = useState<Record<number, string>>({});
   const [summaryReviews, setSummaryReviews] = useState<Record<number, SummaryReview>>({});
   const [summaryStates, setSummaryStates] = useState<Record<number, SummaryState>>({});
-  const [exportMetadata, setExportMetadata] = useState<ExportMetadata>(DEFAULT_EXPORT_METADATA);
+  const [exportMetadata, setExportMetadata] = useState<ExportMetadata>(newExportMetadata);
+  const [metadataOverrides, setMetadataOverrides] = useState<MetadataOverrides>({});
+  const invitationOrigin = useRef<InvitationOrigin | null>(null);
   const [isGeneratingSummary, setIsGeneratingSummary] = useState(false);
   const [summaryJob, setSummaryJob] = useState<SummaryJob | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
@@ -628,16 +635,19 @@ export default function App() {
     setSummaries(normalizeSummaries(session.summaries));
     setSummaryReviews(normalizeSummaryReviews(session.summary_reviews));
     setSummaryStates(normalizeSummaryStates(session.summary_states));
+    const defaults = newExportMetadata();
+    invitationOrigin.current = null;
+    setMetadataOverrides({});
     setExportMetadata({
-      ...DEFAULT_EXPORT_METADATA,
+      ...defaults,
       ...(session.export_metadata ?? {}),
       includeTranscript:
         session.export_metadata?.includeTranscript ??
         session.export_metadata?.includeTranscriptExcerpt ??
-        DEFAULT_EXPORT_METADATA.includeTranscript,
+        defaults.includeTranscript,
       groupTranscriptByTop:
         session.export_metadata?.groupTranscriptByTop ??
-        DEFAULT_EXPORT_METADATA.groupTranscriptByTop,
+        defaults.groupTranscriptByTop,
     });
     setSkippedAssignment(Boolean(session.skipped_assignment));
     setAudioUrl(withApiBase(session.audio_url));
@@ -768,7 +778,9 @@ export default function App() {
     setSummaries({});
     setSummaryReviews({});
     setSummaryStates({});
-    setExportMetadata(DEFAULT_EXPORT_METADATA);
+    setExportMetadata(newExportMetadata());
+    invitationOrigin.current = null;
+    setMetadataOverrides({});
     setAudioUrl(null);
     setSpeakerNames({});
     setSkippedAssignment(false);
@@ -1324,6 +1336,7 @@ export default function App() {
         tops: submittedTops,
         pdfFile,
         pdfSourceJobId: pdfExtraction?.document?.job_id,
+        metadataOverrides,
         autoDetectTopsFromPdf: shouldAutoDetectTopsFromPdf,
         model: llmSettings.model,
         summarySystemPrompt: llmSettings.systemPrompt,
@@ -1962,9 +1975,12 @@ export default function App() {
           audioFile={audioFile}
           setAudioFile={setAudioFile}
           pdfFile={pdfFile}
-          setPdfFile={(file) => { setPdfFile(file); setPdfExtraction(null); }}
+          setPdfFile={(file) => { setPdfFile(file); setPdfExtraction(null); setPdfSourceJobId(null); }}
           pdfExtraction={pdfExtraction}
           onPdfExtracted={setPdfExtraction}
+          metadataOverrides={metadataOverrides}
+          invitationOrigin={invitationOrigin}
+          onMetadataEdit={patch => setMetadataOverrides(current => ({ ...current, ...patch }))}
           tops={tops}
           setTops={setTops}
           llmSettings={llmSettings}
