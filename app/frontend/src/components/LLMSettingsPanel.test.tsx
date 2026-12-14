@@ -11,6 +11,22 @@ function jsonResponse(data: unknown) {
 }
 
 describe('LLMSettingsPanel', () => {
+  it('uses the server prompt and hides Gemma controls for structured providers even without an override', () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse([])));
+    const props = { isOpen: true, settings: { ...DEFAULT_LLM_SETTINGS, systemPrompt: 'Sachlich und knapp.' },
+      onClose: vi.fn(), onSettingsChange: vi.fn() };
+    const { rerender } = render(<LLMSettingsPanel {...props}
+      capabilities={{ gemma_prose: true, gemma_system_prompt: 'Tatsächliche Anweisung' }} />);
+    expect(screen.getByLabelText('System-Prompt')).toHaveValue('Tatsächliche Anweisung');
+    expect(screen.getByLabelText('Zusammenfassungsstil')).toBeVisible();
+    rerender(<LLMSettingsPanel {...props} capabilities={{ gemma_prose: false, gemma_system_prompt: null }} />);
+    expect(screen.queryByLabelText('Zusammenfassungsstil')).toBeNull();
+    expect(screen.getByLabelText('System-Prompt')).toHaveValue('Sachlich und knapp.');
+    expect(screen.getByLabelText('System-Prompt')).not.toHaveAttribute('readonly');
+    rerender(<LLMSettingsPanel {...props} />);
+    expect(screen.getByLabelText('System-Prompt')).toBeDisabled();
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -51,6 +67,7 @@ describe('LLMSettingsPanel', () => {
   it('shows the fixed Gemma prompt even when an old custom prompt is saved', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse([])));
     render(<LLMSettingsPanel isOpen onClose={vi.fn()}
+      capabilities={{ gemma_prose: true, gemma_system_prompt: GEMMA_SYSTEM_PROMPT }}
       settings={{...DEFAULT_LLM_SETTINGS, systemPrompt: 'Alter Prompt'}} onSettingsChange={vi.fn()} />);
     fireEvent.click(screen.getByText('Modell und Schreibanweisungen'));
     const prompt = screen.getByLabelText('System-Prompt');
@@ -65,7 +82,8 @@ describe('LLMSettingsPanel', () => {
       const [settings, setSettings] = useState(DEFAULT_LLM_SETTINGS);
       const [open, setOpen] = useState(true);
       return <><button onClick={() => setOpen(!open)}>Toggle</button>
-        <LLMSettingsPanel isOpen={open} onClose={() => setOpen(false)} settings={settings} onSettingsChange={setSettings} /></>;
+        <LLMSettingsPanel isOpen={open} onClose={() => setOpen(false)} settings={settings} onSettingsChange={setSettings}
+          capabilities={{ gemma_prose: true, gemma_system_prompt: GEMMA_SYSTEM_PROMPT }} /></>;
     }
     render(<Settings />);
     fireEvent.change(screen.getByLabelText('Zusammenfassungsstil'), { target: { value: 'gemma4-custom' } });

@@ -16,10 +16,11 @@ Configuration via environment variables:
 - SUMMARY_OUTPUT_TOKENS, SUMMARY_MODEL_ATTEMPTS, SUMMARY_RECONCILIATION_ROUNDS: mandatory verification policy
 """
 from llm_config import configured
-from llm_transport import LLMCancelledError
+from llm_transport import LLMCancelledError, list_models, PROBE_SECONDS
 
 
 import json
+import httpx
 import os
 import re
 import time
@@ -258,7 +259,8 @@ def _load_openai_client(config: LLMConfig | None = None) -> Any:
     return OpenAI(
         base_url=config.base_url,
         api_key=config.api_key,
-        timeout=config.http_timeout,
+        timeout=httpx.Timeout(min(PROBE_SECONDS, config.timeout_seconds),
+                              connect=min(PROBE_SECONDS, config.connect_seconds)),
         # The shared transport owns retries; diagnostics have no SDK retries.
         max_retries=0,
     )
@@ -353,7 +355,7 @@ def check_llm_availability(
     client = client or _load_openai_client(config)
 
     try:
-        models_response = client.models.list()
+        models_response = list_models(client)
     except LLMCancelledError:
         raise
     except Exception as error:

@@ -9,6 +9,8 @@ import type { AgendaDetectionRequest, AgendaDetectionResponse, SessionResponse, 
 vi.mock('./api', async (importOriginal) => ({
   ...await importOriginal<typeof import('./api')>(),
   checkBackendHealth: vi.fn(), loadSession: vi.fn(), saveSession: vi.fn(),
+  getServerCapabilities: vi.fn(async () => ({ gemma_prose: true, gemma_system_prompt: null,
+    max_upload_bytes: 4096, max_request_bytes: 16384 })),
   detectAgenda: vi.fn(), reextractSessionPDF: vi.fn(), pollModelJob: vi.fn(), listSpeakerProfiles: vi.fn(async () => []),
   getUpdateStatus: vi.fn(async () => ({
     enabled: false, auto_check: false, phase: 'idle', current: null, target: null,

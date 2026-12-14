@@ -44,6 +44,20 @@ function renderUploadStep(overrides: Partial<UploadStepProps> = {}) {
   return render(<UploadStep {...defaultProps} {...overrides} />);
 }
 
+it('explains and enforces the active file and request limits before upload', () => {
+  const props = { ...defaultProps, audioFile: new File(['1234'], 'test.wav'), pdfFile: new File(['1234'], 'test.pdf') };
+  const { rerender } = render(<UploadStep {...props} limits={{ max_upload_bytes: 4, max_request_bytes: 1024 }} />);
+  const start = screen.getByRole('button', { name: 'Automatisch verarbeiten' });
+  expect(start).toBeEnabled();
+  expect(screen.getByText(/4 Byte pro Datei/)).toBeVisible();
+  rerender(<UploadStep {...props} limits={{ max_upload_bytes: 4, max_request_bytes: 7 }} />);
+  expect(start).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/Gesamtlimit.*7 Byte/);
+  rerender(<UploadStep {...props} limits={{ max_upload_bytes: 3, max_request_bytes: 1024 }} />);
+  expect(start).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent(/Audioaufnahme.*3 Byte/);
+});
+
 describe('UploadStep', () => {
   it('shows an incomplete PDF draft and waits for explicit adoption', async () => {
     const setTops = vi.fn();

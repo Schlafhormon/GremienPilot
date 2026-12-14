@@ -3485,8 +3485,25 @@ async def speaker_embedding_diagnostics_endpoint(session_id: Optional[str] = Non
     return speaker_embedding_diagnostics(session_id=session_id)
 
 
+@app.get("/api/capabilities")
+def capabilities_endpoint(model: Optional[str] = None):
+    """Resolve the same request profile as inference, without contacting the provider."""
+    from llm_config import get_llm_config, ModelConfigurationError
+    from gemma_summary import PROMPT
+    try:
+        config = get_llm_config(model)
+    except ModelConfigurationError as exc:
+        raise HTTPException(422, "Modell und Serverkonfiguration sind nicht kompatibel") from exc
+    return {
+        "gemma_prose": config.is_gemma_prose,
+        "gemma_system_prompt": PROMPT if config.is_gemma_prose else None,
+        "max_upload_bytes": MAX_UPLOAD_BYTES,
+        "max_request_bytes": 2 * MAX_UPLOAD_BYTES + 1024 * 1024,
+    }
+
+
 @app.get("/api/llm/diagnostics", response_model=LLMDiagnosticsResponse)
-async def llm_diagnostics_endpoint(model: Optional[str] = None):
+def llm_diagnostics_endpoint(model: Optional[str] = None):
     """Check the configured OpenAI-compatible LLM endpoint and model."""
 
     diagnostics = llm_diagnostics(model=model)

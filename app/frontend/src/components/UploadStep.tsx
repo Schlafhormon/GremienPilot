@@ -5,7 +5,14 @@ import ProcessingModeSwitch from './ProcessingModeSwitch';
 import PdfSources from './PdfSources';
 import TopOrderOption from './TopOrderOption';
 
+function formatLimit(bytes: number) {
+  if (bytes % (2 ** 30) === 0) return `${bytes / (2 ** 30)} GiB`;
+  if (bytes % (2 ** 20) === 0) return `${bytes / (2 ** 20)} MiB`;
+  return `${bytes.toLocaleString('de-DE')} Byte`;
+}
+
 export default function UploadStep({
+  limits,
   enforceTopOrder = false,
   setEnforceTopOrder,
   processingMode = 'slow',
@@ -124,6 +131,7 @@ export default function UploadStep({
   };
 
   const extractTopsFromFile = async (file: File) => {
+    if (limits && file.size > limits.max_upload_bytes) return;
     extractionAbort.current?.abort();
     const controller = new AbortController();
     extractionAbort.current = controller;
@@ -316,7 +324,12 @@ export default function UploadStep({
 
   const validTopCount = tops.filter(top => top.trim()).length;
   const agendaMode = skipAgendaDetection ? 'skip' : autoDetectTopsFromPdf ? 'pdf' : 'immediate';
-  const canProceed = !!audioFile && !isExtractingTops;
+  const tooLarge = limits && [audioFile, pdfFile].find(file => file && file.size > limits.max_upload_bytes);
+  const sizeError = limits && (tooLarge
+    ? `${tooLarge === audioFile ? 'Audioaufnahme' : 'Einladung'} überschreitet das Dateilimit von ${formatLimit(limits.max_upload_bytes)}.`
+    : (audioFile?.size ?? 0) + (pdfFile?.size ?? 0) >= limits.max_request_bytes
+      ? `Gesamtlimit von ${formatLimit(limits.max_request_bytes)} einschließlich Formulardaten überschritten.` : null);
+  const canProceed = !!audioFile && !isExtractingTops && !sizeError;
   const pdfResult = recovered ?? pdfExtraction;
   const summaryClass = 'cursor-pointer rounded-lg px-4 py-3.5 text-sm font-semibold text-slate-900 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600';
   const fieldClass = 'w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline-2 focus-visible:outline-blue-600';
@@ -359,7 +372,7 @@ export default function UploadStep({
                 </button>
               )}
             </div>
-            {!audioFile && <p className="mt-2 text-sm text-slate-600">MP3, WAV oder M4A hierher ziehen. Standardlimit 2 GiB.</p>}
+            {!audioFile && <p className="mt-2 text-sm text-slate-600">MP3, WAV oder M4A hierher ziehen.</p>}
           </div>
         </section>
 
@@ -450,6 +463,10 @@ export default function UploadStep({
         </section>
       </div>
 
+      {limits && <p className="text-sm text-slate-600">
+        Maximal {formatLimit(limits.max_upload_bytes)} pro Datei und {formatLimit(limits.max_request_bytes)} insgesamt einschließlich Formulardaten.
+      </p>}
+      {sizeError && <p role="alert" className="text-sm text-red-800">{sizeError}</p>}
       <div className="flex sm:justify-end">
         <button
           type="button"

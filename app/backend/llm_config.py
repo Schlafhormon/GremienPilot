@@ -16,6 +16,8 @@ LOCAL_OLLAMA_BASE_URL = "http://localhost:11434/v1"
 DOCKER_OLLAMA_BASE_URL = "http://ollama:11434/v1"
 LOCAL_LLM_HOSTS = {"localhost", "127.0.0.1", "::1"}
 INTERNAL_LLM_HOSTS = {"ollama"}
+# Legacy .env files supplied this local checksum even for unrelated aliases.
+LOCAL_GEMMA_SHA256 = "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84"
 GEMMA_STYLES = {'gemma4-lora', 'gemma4-custom'}
 DEFAULT_CUSTOM_SUMMARY_PROMPT = """Erstelle ein sachliches, gut lesbares Sitzungsprotokoll auf Deutsch.
 Beginne mit einer Überschrift zum Tagesordnungspunkt. Fasse die wesentlichen
@@ -289,9 +291,18 @@ def get_llm_config(model=None, *, resolved=None, processing_mode=None):
     effort = os.environ.get(effort_key, '').strip().lower() or ('none' if mode == 'fast' or provider == 'llama-cpp' else 'medium')
     if effort not in {'none', 'low', 'medium', 'high', 'max'}:
         raise ModelConfigurationError(f'Invalid {effort_key}')
-    effective_model = model if model else os.environ.get('LLM_MODEL', '').strip() or 'gemma-4-31b'
+    configured_model = os.environ.get('LLM_MODEL', '').strip() or 'gemma-4-31b'
+    effective_model = model or configured_model
     qwen_default = provider == 'ollama' and effective_model == 'qwen3.5:9b'
     gemma_default = provider == 'llama-cpp' and effective_model == 'gemma-4-31b'
+    revision = os.environ.get('LLM_MODEL_REVISION', '').strip()
+    local_revision = os.environ.get('LLM_LOCAL_GEMMA_REVISION', '').strip()
+    if effective_model != configured_model:
+        revision = ''
+    elif gemma_default and base == 'http://llama:8080/v1':
+        revision = revision or local_revision
+    elif revision in {LOCAL_GEMMA_SHA256, local_revision}:
+        revision = ''
     tokenizer_path = os.environ.get('LLM_TOKENIZER_PATH', '').strip()
     tokenizer_model = os.environ.get('LLM_TOKENIZER_MODEL', '').strip()
     if not tokenizer_path and not tokenizer_model and (qwen_default or gemma_default):
@@ -324,9 +335,9 @@ def get_llm_config(model=None, *, resolved=None, processing_mode=None):
         image_tokens=_number('LLM_IMAGE_TOKENS', 17408 if qwen_default else 1120 if gemma_default else 0, integer=True),
         tokenizer_path=tokenizer_path,
         tokenizer_model=tokenizer_model,
-        model_revision=os.environ.get('LLM_MODEL_REVISION', ''),
+        model_revision=revision,
         output_parameter=os.environ.get('LLM_OUTPUT_PARAMETER') or 'max_tokens',
-        summary_style=('structured' if model and model != (os.environ.get('LLM_MODEL', '').strip() or 'gemma-4-31b') else
+        summary_style=('structured' if effective_model != configured_model else
                        os.environ.get('LLM_SUMMARY_STYLE', '').strip() or
                        ('gemma4-lora' if gemma_default else 'structured')),
         lora_id=_number('LLM_LORA_ID', 0, integer=True),

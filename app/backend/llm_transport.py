@@ -5,6 +5,7 @@ so cancellation also interrupts model loading and a completely silent stream.
 """
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
@@ -65,6 +66,32 @@ class ProviderError(RuntimeError):
 
 _CONTROL = ContextVar('llm_control', default=(None, None))
 _EXPECTED_DIGEST = ContextVar('llm_expected_digest', default=None)
+
+# The synchronous SDK is only used for the short model-list preflight. Bound
+# outstanding calls separately so cancellation frees the inference worker.
+PROBE_SECONDS = 5
+_PROBES = ThreadPoolExecutor(max_workers=4, thread_name_prefix='llm-probe')
+
+
+def list_models(client):
+    check_cancel, _ = _CONTROL.get()
+    if check_cancel:
+        check_cancel()
+    deadline = time.monotonic() + PROBE_SECONDS
+    future = _PROBES.submit(client.models.list)
+    try:
+        while not future.done():
+            if check_cancel:
+                check_cancel()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('Model availability probe timed out')
+            wait([future], timeout=min(remaining, 0.1))
+        if check_cancel:
+            check_cancel()
+        return future.result()
+    finally:
+        future.cancel()
 
 
 @contextmanager
@@ -485,7 +512,10 @@ async def _generate(client, config, kwargs, progress):
         'total_duration_seconds', 'load_duration_seconds', 'prompt_eval_duration_seconds',
         'eval_duration_seconds', 'verified_context_tokens') if key in snapshot})
     _audit(snapshot, payload, answer)
-    logger.info('LLM completion provenance: %s', json.dumps(snapshot, sort_keys=True))
+    # Private job provenance also includes user instructions and arbitrary
+    # provider fields. Keep operational logs on a closed list of local values.
+    logger.info('LLM completion provider=%s config_id=%s elapsed=%.3fs bytes=%d',
+                config.provider, snapshot['config_id'], snapshot['wall_seconds'], content_bytes)
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer), finish_reason=finish)],
                            llm_provenance=snapshot)
 

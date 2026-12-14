@@ -9,6 +9,7 @@ import {
   extractAgendaDataFromPDF,
   getPipelineResult,
   getUpdateStatus,
+  getServerCapabilities,
   openRetainedPipelineResult,
   getPipelineStatus,
   loadSession,
@@ -27,6 +28,8 @@ import { agendaSource } from './agendaProposals';
 vi.mock('./api', async (importOriginal) => ({
   SessionConflictError: (await importOriginal<typeof import('./api')>()).SessionConflictError,
   checkBackendHealth: vi.fn(),
+  getServerCapabilities: vi.fn(async () => ({ gemma_prose: true, gemma_system_prompt: null,
+    max_upload_bytes: 4096, max_request_bytes: 16384 })),
   loadSession: vi.fn(),
   listSessions: vi.fn(),
   saveSession: vi.fn(),
@@ -415,6 +418,20 @@ describe('App pipeline flow', () => {
     expect(vi.mocked(startPipeline).mock.calls[0]![1]).toMatchObject({
       summaryStyle: 'gemma4-custom', customSummaryPrompt: 'LOCAL_STYLE',
     });
+  });
+
+  it('omits stale Gemma preferences when the configured server uses a structured provider', async () => {
+    vi.mocked(getServerCapabilities).mockResolvedValueOnce({ gemma_prose: false, gemma_system_prompt: null,
+      max_upload_bytes: 4096, max_request_bytes: 16384 });
+    localStorage.setItem('llm-settings', JSON.stringify({ model: '', summaryStyle: 'gemma4-custom',
+      customSummaryPrompt: 'Inaktive Vorgabe', systemPrompt: 'Fachvorgabe' }));
+    await uploadAndStart();
+    await waitFor(() => expect(startPipeline).toHaveBeenCalled());
+    const options = vi.mocked(startPipeline).mock.calls[0]![1]!;
+    expect(options.summarySystemPrompt).toBe('Fachvorgabe');
+    expect(options).not.toHaveProperty('summaryStyle');
+    expect(options).not.toHaveProperty('customSummaryPrompt');
+    expect(vi.mocked(saveSession).mock.calls[0]![0].custom_summary_prompt).toBeUndefined();
   });
 
   it('keeps new preferences when a pipeline with older settings completes', async () => {

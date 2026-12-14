@@ -16,6 +16,7 @@ import type {
   SessionResponse,
   SessionHistoryResponse,
   SessionSavePayload,
+  ServerCapabilities,
   SummaryJob,
   SpeakerEmbeddingBackfillResult,
   SpeakerMatchDiagnostic,
@@ -51,6 +52,18 @@ export async function openRetainedPipelineResult(pipelineId: string): Promise<Se
 }
 
 export const API_BASE = import.meta.env.VITE_API_URL || "";
+
+export async function getServerCapabilities(model: string, signal?: AbortSignal): Promise<ServerCapabilities> {
+  const query = model ? `?model=${encodeURIComponent(model)}` : '';
+  const timeout = AbortSignal.timeout(10_000);
+  const response = await fetch(`${API_BASE}/api/capabilities${query}`, {
+    cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  if (!response.ok) throw await readApiError(response, 'Serverkonfiguration konnte nicht geprüft werden.');
+  const capabilities = await response.json();
+  if (typeof capabilities?.gemma_prose !== 'boolean') throw new Error('Unbekannte Serverkonfiguration.');
+  return capabilities;
+}
 const configuredClientLlmTextChars = Number(
   import.meta.env.VITE_MAX_CLIENT_LLM_TEXT_CHARS
 );

@@ -506,6 +506,7 @@ export interface LLMSettings {
 }
 
 export interface UploadStepProps {
+  limits?: Pick<ServerCapabilities, 'max_upload_bytes' | 'max_request_bytes'>;
   setEnforceTopOrder?: (value: boolean) => void;
   enforceTopOrder?: boolean;
   processingMode?: ProcessingMode;
@@ -530,6 +531,13 @@ export interface UploadStepProps {
   onAgendaPreferenceChange: (mode: AgendaInputMode) => void;
   exportMetadata: ExportMetadata;
   setExportMetadata: (metadata: ExportMetadata) => void;
+}
+
+export interface ServerCapabilities {
+  gemma_prose: boolean;
+  gemma_system_prompt: string | null;
+  max_upload_bytes: number;
+  max_request_bytes: number;
 }
 
 export interface ProcessingStepProps {

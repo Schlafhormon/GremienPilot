@@ -30,6 +30,7 @@ import {
   cancelSummaryJob,
   acceptExistingSummary,
   checkBackendHealth,
+  getServerCapabilities,
   detectAgenda,
   reextractSessionPDF,
   pollModelJob,
@@ -48,6 +49,7 @@ import type {
   PipelineResultResponse,
   ProcessingStepProps,
   SessionResponse,
+  ServerCapabilities,
   SessionSavePayload,
   SpeakerObservation,
   SummaryReview,
@@ -459,6 +461,33 @@ export default function App() {
     return DEFAULT_LLM_SETTINGS;
   });
 
+  const [capabilityResult, setCapabilityResult] = useState<{ model: string; value: ServerCapabilities }>();
+  const capabilities = capabilityResult?.model === llmSettings.model ? capabilityResult.value : undefined;
+  useEffect(() => {
+    const stop = new AbortController();
+    const model = llmSettings.model;
+    const check = () => {
+      getServerCapabilities(model, stop.signal).then(value => {
+        if (!stop.signal.aborted) setCapabilityResult({ model, value });
+      }).catch(() => {
+        if (!stop.signal.aborted) setCapabilityResult(undefined);
+      });
+    };
+    check();
+    window.addEventListener('online', check);
+    return () => {
+      stop.abort();
+      window.removeEventListener('online', check);
+    };
+  }, [llmSettings.model]);
+
+  const generationStyle = async () => {
+    const server = capabilities ?? await getServerCapabilities(llmSettings.model);
+    return server.gemma_prose
+      ? { summaryStyle: llmSettings.summaryStyle, customSummaryPrompt: llmSettings.customSummaryPrompt }
+      : {};
+  };
+
   const navigate = useCallback((path: string, replace = false) => {
     if (replace) {
       window.history.replaceState(null, "", path);
@@ -477,8 +506,8 @@ export default function App() {
   const buildSessionPayload = useCallback(
     (overrides: Partial<SessionSavePayload> = {}): SessionSavePayload => ({
       pdf_source_job_id: overrides.pdf_source_job_id === undefined ? pdfSourceJobId : overrides.pdf_source_job_id,
-      summary_style: overrides.summary_style ?? llmSettings.summaryStyle,
-      custom_summary_prompt: overrides.custom_summary_prompt ?? llmSettings.customSummaryPrompt,
+      summary_style: overrides.summary_style ?? (capabilities?.gemma_prose === false ? undefined : llmSettings.summaryStyle),
+      custom_summary_prompt: overrides.custom_summary_prompt ?? (capabilities?.gemma_prose === false ? undefined : llmSettings.customSummaryPrompt),
       processing_mode: overrides.processing_mode ?? processingMode,
       enforce_top_order: overrides.enforce_top_order ?? enforceTopOrder,
       session_id: overrides.session_id ?? sessionId,
@@ -499,6 +528,7 @@ export default function App() {
     }),
     [
       pdfSourceJobId,
+      capabilities?.gemma_prose,
       llmSettings.summaryStyle,
       llmSettings.customSummaryPrompt,
       processingMode,
@@ -1162,6 +1192,8 @@ export default function App() {
     setPipelineNotice(null);
 
     try {
+      const style = await generationStyle();
+      if (request !== pipelineRequestRef.current) return;
       const submittedTops = skipAgendaDetection
         ? []
         : tops.map((top) => top.trim()).filter(Boolean);
@@ -1198,8 +1230,7 @@ export default function App() {
         autoDetectTopsFromPdf: shouldAutoDetectTopsFromPdf,
         model: llmSettings.model,
         summarySystemPrompt: llmSettings.systemPrompt,
-        summaryStyle: llmSettings.summaryStyle,
-        customSummaryPrompt: llmSettings.customSummaryPrompt,
+        ...style,
         rememberSpeakers,
         skipAgendaDetection,
       });
@@ -1313,6 +1344,8 @@ export default function App() {
     if (!sessionId || activeSummaryJobId || isGeneratingSummary || !topIndexes.length) return;
     setIsGeneratingSummary(true);
     try {
+      const style = await generationStyle();
+      if (sessionId !== activeSessionIdRef.current) return;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -1335,10 +1368,9 @@ export default function App() {
       const started = await startSummaryJob(sessionId, {
         revision,
         topIds: selectedIds,
-        summaryStyle: llmSettings.summaryStyle,
-        customSummaryPrompt: llmSettings.customSummaryPrompt,
+        ...style,
         model: llmSettings.model,
-        systemPrompt: tops.filter((top) => top.trim()).length === 0
+        systemPrompt: tops.filter((top) => top.trim()).length === 0 && llmSettings.systemPrompt === DEFAULT_LLM_SETTINGS.systemPrompt
           ? GENERIC_SUMMARY_PROMPT
           : llmSettings.systemPrompt,
       });
@@ -1619,6 +1651,7 @@ export default function App() {
         onNewSessionClick={handleStartNewSession}
       >
         <LLMSettingsPanel
+          capabilities={capabilities}
           isOpen={isSettingsOpen}
           onClose={() => setIsSettingsOpen(false)}
           settings={llmSettings}
@@ -1661,6 +1694,7 @@ export default function App() {
     >
       {/* LLM Settings Panel */}
       <LLMSettingsPanel
+        capabilities={capabilities}
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         settings={llmSettings}
@@ -1750,6 +1784,7 @@ export default function App() {
         />
       ) : currentStep === 1 ? (
         <UploadStep
+          limits={capabilities}
           enforceTopOrder={enforceTopOrder}
           setEnforceTopOrder={handleTopOrderChange}
           processingMode={processingMode}

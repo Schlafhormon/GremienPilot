@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
-import type { SummaryStyle } from '../types';
+import type { ServerCapabilities, SummaryStyle } from '../types';
 import SpeakerProfileManager from './SpeakerProfileManager';
 
 export interface LLMSettings {
@@ -11,6 +11,7 @@ export interface LLMSettings {
 }
 
 interface LLMSettingsPanelProps {
+  capabilities?: Pick<ServerCapabilities, 'gemma_prose' | 'gemma_system_prompt'>;
   children?: ReactNode;
   isOpen: boolean;
   onClose: () => void;
@@ -34,12 +35,13 @@ Strukturiere die Auswertung fachlich nach:
 - Maßnahmen und offene Punkte
 - Unsicherheiten`;
 
+// Offline build fallback for app/backend/prompt_gemma.txt. The running server supplies the current text.
 export const GEMMA_SYSTEM_PROMPT = `Du bist Protokollführer/in eines Ausschusses. Wandle das wörtliche Transkript des folgenden Tagesordnungspunkts (TOP) in den entsprechenden Abschnitt eines formellen Ausschussprotokolls im amtlichen Stil um.
 
 Sprache und Stil:
 - Schreibe ausschließlich auf Deutsch in korrektem, sachlichem Verwaltungsdeutsch.
 - Gib Wortbeiträge in indirekter Rede (Konjunktiv I) und in der dritten Person wieder (z. B. „Er betont, dass …“, „Sie verweist darauf, dass …“).
-- Nenne Sprecher/innen mit Name und, wenn bekannt, Rolle/Fraktion, z. B. „Gustav Gans“, „Kristy Augustin (CDU)“, „Steffen Freiberg (Minister für Bildung, Jugend und Sport)“.
+- Nenne Sprecher/innen mit Name.
 
 Formatierung:
 - Beginne mit der Überschrift „## Zu TOP N:“ (N ist die Nummer aus der vorangestellten „TOP:“-Angabe).
@@ -70,6 +72,7 @@ export const DEFAULT_LLM_SETTINGS: LLMSettings = {
 };
 
 export default function LLMSettingsPanel({
+  capabilities,
   children,
   isOpen,
   onClose,
@@ -77,7 +80,7 @@ export default function LLMSettingsPanel({
   onSettingsChange,
 }: LLMSettingsPanelProps) {
   const panelRef = useRef<HTMLDialogElement>(null);
-  const protocolStyle = !settings.model || settings.model === 'gemma-4-31b';
+  const protocolStyle = capabilities?.gemma_prose;
   const customStyle = protocolStyle && settings.summaryStyle === 'gemma4-custom';
   const fixedPrompt = protocolStyle && !customStyle;
 
@@ -131,6 +134,8 @@ export default function LLMSettingsPanel({
         {/* Content */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {children}
+          {!capabilities && <p role="status" className="text-sm text-amber-800">Schreibanweisungen sind erst nach erfolgreicher Prüfung der Serverkonfiguration verfügbar.</p>}
+          {protocolStyle === false && <p className="text-sm text-gray-700">Das gewählte Modell verwendet strukturierte Zusammenfassungen. Der System-Prompt ist unter „Modell und Schreibanweisungen“ anpassbar.</p>}
           {protocolStyle && <div>
             <label htmlFor="summary-style" className="block text-sm font-medium text-gray-700">Zusammenfassungsstil</label>
             <select id="summary-style" value={settings.summaryStyle ?? 'gemma4-lora'}
@@ -159,7 +164,7 @@ export default function LLMSettingsPanel({
                 </label>
                 <button
                   onClick={handleResetPrompt}
-                  disabled={fixedPrompt}
+                  disabled={!capabilities || fixedPrompt}
                   className="text-xs text-blue-600 hover:text-blue-700 flex items-center gap-1"
                 >
                   <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -169,7 +174,8 @@ export default function LLMSettingsPanel({
                 </button>
               </div>
               <textarea
-                value={fixedPrompt ? GEMMA_SYSTEM_PROMPT : customStyle ? settings.customSummaryPrompt ?? DEFAULT_CUSTOM_SUMMARY_PROMPT : settings.systemPrompt}
+                disabled={!capabilities}
+                value={!capabilities ? '' : fixedPrompt ? capabilities.gemma_system_prompt ?? GEMMA_SYSTEM_PROMPT : customStyle ? settings.customSummaryPrompt ?? DEFAULT_CUSTOM_SUMMARY_PROMPT : settings.systemPrompt}
                 readOnly={fixedPrompt}
                 onChange={(e) => handlePromptChange(e.target.value)}
                 id="summary-prompt"
