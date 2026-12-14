@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -72,6 +73,39 @@ def test_compose_without_token_and_explicit_web_binding(tmp_path, gpu):
     plan = json.loads(command(args + ["build", "--print", "backend"], tmp_path))["target"]["backend"]
     assert plan["args"]["PRECACHE_MODELS"] == "0"
     assert any("id=hf_token" in item and "env=HF_TOKEN" in item for item in plan["secret"])
+
+
+@pytest.mark.skipif(not BASH.exists() or not shutil.which("docker"), reason="Bash and Docker Compose required")
+@pytest.mark.parametrize(("project", "resolved"), [("", "upper_a-bc"), ("alternate", "alternate")])
+def test_cache_delete_uses_the_rendered_project_only(tmp_path, project, resolved):
+    root = tmp_path / "Upper_A-BC"
+    root.mkdir()
+    shutil.copy(ROOT / "docker-compose.yml", root)
+    if project:
+        (root / ".env").write_text(f"COMPOSE_PROJECT_NAME={project}\n")
+    config = command(["docker", "compose", "config", "--format", "yaml"], root)
+    (root / "resolved.yaml").write_bytes(config.encode())
+    source = (ROOT / "setup.sh").read_text(encoding="utf-8")
+    functions = [re.search(r"^" + fn + r"\(\) \{\n.*?^\}", source, re.M | re.S).group()
+                 for fn in ("project_volume_name", "volume_exists", "confirm_model_cache_handling")]
+    # Replay only the real configuration. The removal double has no engine access.
+    code = "\n".join(functions) + """
+    info(){ :; }
+    warn(){ :; }
+    error(){ echo "$*" >&2; }
+    docker(){
+        case "$*" in
+            'compose config --format yaml') cat resolved.yaml ;;
+            'volume inspect '*) return 0 ;;
+            'volume rm '*) echo "$*" >&3 ;;
+            *) return 1 ;;
+        esac
+    }
+    confirm_model_cache_handling 3>&1 >/dev/null <<< n
+    """
+    calls = command([BASH, "--noprofile", "--norc", "-c", code], root)
+    assert calls.splitlines() == [f"volume rm {resolved}_backend_hf_cache",
+                                  f"volume rm {resolved}_backend_torch_cache"]
 
 
 @pytest.mark.skipif(not shutil.which("kubectl"), reason="Kustomize unavailable")
